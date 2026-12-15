@@ -1,0 +1,32 @@
+{
+  "name": "wand-sdk",
+  "version": "0.3.0",
+  "description": "Zero-dependency local-first browser primitives, typed I/O pipelines, offline QR/YAML/HMAC/EXIF utilities, standalone HTML export, and a null-origin CSP sandbox.",
+  "main": "wand-sdk.js",
+  "types": "index.d.ts",
+  "files": [
+    "wand-sdk.js",
+    "index.d.ts",
+    "LICENSE",
+    "README.md"
+  ],
+  "keywords": [
+    "local-first",
+    "browser-tools",
+    "sandbox",
+    "pipeline",
+    "micro-apps",
+    "zero-dependency",
+    "qr-code",
+    "exif",
+    "yaml",
+    "hmac"
+  ],
+  "homepage": "https://wandtools.com/sdk/",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/lingzidi/wandtools.git",
+    "directory": "packages/wand-sdk"
+  },
+  "license": "MIT"
+}

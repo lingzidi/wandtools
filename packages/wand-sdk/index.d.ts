@@ -1,0 +1,120 @@
+export type WandIOType = 'text' | 'json' | 'bytes' | 'image' | 'file[]';
+
+export interface WandEnvelope<T = unknown> {
+  type: WandIOType;
+  data: T;
+  meta: Record<string, unknown>;
+}
+
+export interface WandBlockParam {
+  label: string;
+  def: string;
+}
+
+export interface WandBlock<TIn = string, TOut = string> {
+  name: string;
+  async?: boolean;
+  outputType?: WandIOType;
+  note?: string;
+  param?: WandBlockParam;
+  fn: (input: TIn, param?: string) => TOut | Promise<TOut>;
+}
+
+export interface WandPipelineStep {
+  id: string;
+  param?: string;
+}
+
+export interface WandControlDef {
+  key: string;
+  label: string;
+  type: 'text' | 'number' | 'range' | 'select' | 'toggle';
+  default?: string | number | boolean;
+  min?: number;
+  max?: number;
+  options?: string[];
+}
+
+export interface WandManifest {
+  manifestVersion: 1;
+  name: string;
+  author?: string;
+  description?: string;
+  tags?: string[];
+  inputType: WandIOType;
+  outputType: WandIOType;
+  blocks?: WandPipelineStep[];
+  code?: string;
+  controls?: WandControlDef[];
+  sampleInput?: string;
+}
+
+export interface WandSandboxOptions {
+  timeoutMs?: number;
+  maxOutputBytes?: number;
+  params?: Record<string, unknown>;
+}
+
+export interface WandExifReport {
+  format: 'jpeg' | 'non-jpeg';
+  hasExif: boolean;
+  hasGps: boolean;
+  tags: Record<string, string | number>;
+}
+
+export interface WandSDK {
+  version: string;
+  io: {
+    types: WandIOType[];
+    create<T>(type: WandIOType, data: T, meta?: Record<string, unknown>): WandEnvelope<T>;
+    coerce(env: WandEnvelope, targetType: WandIOType): WandEnvelope;
+  };
+  blocks: {
+    text: Record<string, WandBlock<string, unknown>>;
+    image: Record<string, WandBlock<HTMLCanvasElement, unknown>>;
+  };
+  pipeline: {
+    run(chain: WandPipelineStep[], input: WandEnvelope | string, opts?: WandSandboxOptions): Promise<WandEnvelope>;
+    runText(chain: WandPipelineStep[], input: string, opts?: WandSandboxOptions): Promise<string>;
+    runImage(chain: WandPipelineStep[], canvas: HTMLCanvasElement): Promise<HTMLCanvasElement>;
+  };
+  manifest: {
+    validate(manifest: unknown): string[];
+    hasCustomCode(manifestOrRecipe: unknown): boolean;
+    encodeRecipe(recipe: unknown): string;
+    decodeRecipe<T = unknown>(encoded: string): T;
+    encodeLink(payload: unknown): Promise<string>;
+    decodeLink<T = unknown>(encoded: string): Promise<T>;
+  };
+  qr: {
+    encodeMatrix(text: string): number[][];
+    toSvg(text: string, size?: number, fg?: string, bg?: string): string;
+    toCanvas(text: string, size?: number, fg?: string, bg?: string): HTMLCanvasElement;
+  };
+  yaml: {
+    parse(yamlStr: string): unknown;
+    stringify(val: unknown, indent?: number): string;
+  };
+  exif: {
+    parseJpeg(arrayBuffer: ArrayBuffer): WandExifReport;
+    stripJpeg(arrayBuffer: ArrayBuffer): { bytes: Uint8Array; removedBytes: number };
+  };
+  export: {
+    toStandaloneHtml(manifest: WandManifest, sdkSource: string): string;
+  };
+  util: {
+    b64enc(s: string): string;
+    b64dec(s: string): string;
+    toBase64Url(b64: string): string;
+    fromBase64Url(s: string): string;
+  };
+  sandbox: {
+    runCode(code: string, input: string, optionsOrTimeout?: number | WandSandboxOptions): Promise<string>;
+    model: string;
+    defaultTimeoutMs: number;
+    defaultMaxOutputBytes: number;
+  };
+}
+
+declare const wand: WandSDK;
+export default wand;

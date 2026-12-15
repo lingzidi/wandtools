@@ -1,33 +1,98 @@
-# wandtools.com
+# WandTools (`wandtools.com`)
 
-Free online tools that run entirely in the user's browser (client-side computation).
-No uploads, no sign-up: JSON/text/image (compress, background removal, format conversion)/calculator/Hong Kong utilities computed locally.
+**A local-first, programmable browser workbench — 44 zero-upload primitives, cross-modal pipelines, standalone offline HTML export, interactive Trials, and a zero-dependency MIT SDK.**
 
-## Develop
+No sign-up. No server receiving your JWTs, configs, logs, or photos. Everything computes in your browser.
 
-```sh
-npm run build   # generates dist/ (home, one page per tool, sitemap, robots)
+---
+
+## Why WandTools?
+
+| Capability | Static Toolboxes (e.g. IT-Tools) | CyberChef | **WandTools** |
+| :--- | :---: | :---: | :---: |
+| Zero-upload client-side compute | Yes | Yes | **Yes** |
+| Composable multi-step pipelines | No | Yes | **Yes (Text + Image)** |
+| Sandboxed custom JS + declarative UI controls | No | No | **Yes (Null-Origin Iframe + CSP)** |
+| Interactive puzzles to learn primitives | No | No | **Yes (Trials + JS Code Golf)** |
+| Embeddable zero-dependency MIT SDK | No | Heavy bundle | **Yes (`wand-sdk`, MIT + TypeScript types)** |
+| One-click Standalone Offline HTML export | No | No | **Yes (~20KB single `.html` file)** |
+| PWA Offline Cache + Batch Image ZIP | No | Partial | **Yes (Service Worker + local ZIP)** |
+| Stateless compressed share links (`#r=` / `#tool=`) | No | Yes | **Yes (native `deflate-raw`)** |
+
+---
+
+## Three Isolated Spaces, One Local Engine
+
+- **Workbench** (`/`) — Calm, zero-distraction access to 41 global developer, text, security, design, and image primitives (including offline QR Code, YAML ⇄ JSON, HMAC-SHA256 Webhook Verifier, and lossless JPEG EXIF Stripper) + the **Cross-Modal Pipeline Builder** with declarative UI control designer, batch multi-image ZIP export, and standalone offline HTML export. (Regional Hong Kong utilities live cleanly under `/collections/hk/`.)
+- **Trials** (`/trials/`) — Daily Trial + state-one → state-two block and JS code-golf puzzles, plus a **Custom Puzzle Creator** (`#puzzle=...`) with shareable score cards.
+- **Community** (`/community/`) — Portable micro-apps packaged as typed manifests. Run inline with host-rendered declarative UI controls, export any tool as a single offline `.html` file, inspect source & trust badges, fork into Workbench, or share via stateless compressed URL.
+- **SDK** (`/sdk/`) — Live docs, interactive sandbox security probe, and npm-ready package (`packages/wand-sdk/`).
+
+---
+
+## Zero-Trust Security Architecture
+
+When running custom JavaScript or a shared community micro-app, WandTools enforces **defense-in-depth**:
+
+1. **Null-Origin Isolation:** Executes inside `<iframe sandbox="allow-scripts">` (explicitly **without** `allow-same-origin`) — no access to host DOM, cookies, `localStorage`, or `IndexedDB`.
+2. **Browser-Enforced Network Lock:** Strict Content Security Policy (`default-src 'none'; connect-src 'none'; img-src 'none'; media-src 'none'; frame-src 'none'`) blocks `fetch`, `XHR`, `WebSocket`, `EventSource`, and pixel exfiltration.
+3. **Isolated Web Worker + Whitelisted RPC:** Code runs inside a Blob Web Worker with network/storage globals removed; it can only call official local primitives via postMessage RPC (`await wand.run(...)`, `await wand.pipe(...)`).
+4. **DoS Guardrails & Explicit Consent:** Hard 2,500ms watchdog timeout (`worker.terminate()`), 1 MiB output cap, and an explicit inspection gate before executing custom JS from external `#r=` or `#tool=` links.
+
+> **Transparency on AI weights:** All text, crypto, and canvas primitives work 100% offline once loaded. The optional **AI Portrait Background Remover** lazy-loads MediaPipe segmentation weights on first use so segmentation runs locally in your browser; your image data never leaves your device.
+
+---
+
+## 5-Line SDK Quickstart (`wand-sdk.js`, MIT)
+
+```html
+<script src="https://wandtools.com/assets/wand-sdk.js"></script>
+<script type="module">
+  // 1. Chain local primitives
+  const clean = await wand.pipeline.runText(
+    [{ id: 'trim' }, { id: 'dedupe' }, { id: 'sort-az' }],
+    '  beta\nalpha\nbeta '
+  );
+
+  // 2. Run untrusted JS inside the null-origin CSP sandbox with whitelisted RPC
+  const digest = await wand.sandbox.runCode(
+    'const c = await wand.run("trim", input); return await wand.run("sha256", c);',
+    '  secret-token  ',
+    { timeoutMs: 2500 }
+  );
+
+  // 3. Pack any micro-app manifest into a deflate-compressed stateless URL hash
+  const hash = await wand.manifest.encodeLink({
+    manifestVersion: 1,
+    name: 'Email Harvester',
+    inputType: 'text',
+    outputType: 'text',
+    blocks: [{ id: 'extract-emails' }, { id: 'lower' }, { id: 'dedupe' }],
+  });
+</script>
 ```
 
-Static site, zero dependencies. Deployed on Cloudflare Workers static assets
-(`wrangler.jsonc`), build command `npm run build`.
+---
 
-Tool registry lives in `scripts/build.mjs`; tool logic in `public/assets/app.js`;
-styles in `public/assets/style.css`. Adding a tool = one registry entry + one
-`IMPL['slug']` function. Sitemap regenerates on every build.
+## Local Development
 
-## Three spaces
+Zero npm dependencies. Node.js 18+ only.
 
-- **Workbench** (`/`) — the 40 tools + Pipeline Builder, calm and fast.
-- **Trials** (`/trials/`) — state-one → state-two block puzzles that teach the components.
-- **Community** (`/community/`) — micro-tools as shareable manifests; fork and remix by link.
-- **SDK** (`/sdk/`) — developer documentation for wand-sdk.
+```sh
+npm run build   # generates static site in dist/ (tools, trials, community, sdk, collections, sitemap)
+npm run dev     # builds and serves dist/ locally
+```
 
-## Licensing
+- Tool registry & static generator: `scripts/build.mjs`
+- MIT Core SDK (primitives, typed I/O, manifest codec, null-origin sandbox): `public/assets/wand-sdk.js`
+- Application UI (tools, Pipeline Builder, Trials, Community, SDK probe): `public/assets/app.js`
+- Styles: `public/assets/style.css`
+- Deployment target: Cloudflare Workers static assets (`wrangler.jsonc`)
 
-- `public/assets/wand-sdk.js` (core components: blocks, pipeline runner,
-  manifest schema, sandbox) — **MIT**, see `LICENSE-sdk`. Build anything on it.
-- The platform (site, Trials, Community) is source-available under a
-  copyleft/source-available license (AGPL-3.0 or FSL — final choice pending),
-  so the community platform cannot be cloned wholesale while individual
-  developers can read, modify and self-host it.
+---
+
+## Open-Core Licensing
+
+- **`public/assets/wand-sdk.js` & `packages/wand-sdk/` — MIT License** (see `LICENSE-sdk`). Audit it, embed it in commercial products, fork it, and contribute new primitives freely.
+- **Platform (`scripts/build.mjs`, `public/assets/app.js`, Workbench/Trials/Community site) — AGPL-3.0-or-later** (see `LICENSE`). Anyone can inspect, modify, and self-host the full platform, while preventing wholesale closed-source SaaS clones.
+- **Security disclosures:** See `SECURITY.md`.

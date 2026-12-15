@@ -1,0 +1,19 @@
+WandTools Platform License (AGPL-3.0-or-later)
+
+Copyright (c) 2026 wandtools.com contributors
+
+The WandTools platform code (including `scripts/build.mjs`, `public/assets/app.js`,
+`public/assets/style.css`, and the Workbench, Trials, and Community web application)
+is licensed under the GNU Affero General Public License v3.0 or later
+(SPDX-License-Identifier: AGPL-3.0-or-later).
+
+Official full license text:
+https://www.gnu.org/licenses/agpl-3.0.txt
+
+---
+
+MIT Exception for wand-sdk:
+
+The core local-first SDK (`public/assets/wand-sdk.js` and `packages/wand-sdk/`) is
+separately licensed under the MIT License — see `LICENSE-sdk` in the repository root.
+You may embed, fork, and use `wand-sdk` in commercial or open-source projects under MIT terms.
