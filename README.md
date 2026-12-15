@@ -1,7 +1,7 @@
 # wandtools.com
 
 Free online tools that run entirely in the user's browser (client-side computation).
-No uploads, no sign-up: JSON/text/image/calculator/Hong Kong utilities computed locally.
+No uploads, no sign-up: JSON/text/image (compress, background removal, format conversion)/calculator/Hong Kong utilities computed locally.
 
 ## Develop
 

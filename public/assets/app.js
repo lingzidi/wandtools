@@ -809,5 +809,227 @@ IMPL['metronome']=()=>{
   paintDots();
 };
 
+
+/* ---------- background remover + format converter ---------- */
+IMPL['background-remover']=()=>{
+  fileDrop(async file=>{
+    const bmp=await createImageBitmap(file);
+    const scale=Math.min(1,2048/Math.max(bmp.width,bmp.height));
+    const W=Math.round(bmp.width*scale),H=Math.round(bmp.height*scale);
+    $('#stage').innerHTML=`
+    <div class="row">
+      <div><label class="lbl">Mode</label><select id="mode">
+        <option value="ai">AI portrait （人像去背）</option>
+        <option value="solid">Solid background （純色背景）</option></select></div>
+      <div id="tolWrap" hidden><label class="lbl">Tolerance: <span id="tolVal">42</span></label>
+        <input type="range" id="tol" min="5" max="140" value="42"></div>
+      <div class="narrow"><label class="lbl">New background</label><select id="bgMode">
+        <option value="transparent">Transparent</option><option value="#ffffff">White</option>
+        <option value="#000000">Black</option><option value="custom">Custom color…</option></select></div>
+      <div class="narrow" id="bgColorWrap" hidden><label class="lbl">Color</label><input type="color" id="bgColor" value="#f5c542"></div>
+    </div>
+    <p id="status" style="color:var(--muted)">Processing…</p>
+    <canvas id="result" width="${W}" height="${H}" style="max-width:100%;border-radius:12px;border:1px solid var(--line);background:repeating-conic-gradient(#3a3157 0% 25%,#241c40 0% 50%) 0 0/22px 22px"></canvas>
+    <div class="btns"><button class="btn primary" id="dl" disabled>Download PNG</button>
+    <button class="btn" id="rerun">Re-run</button></div>
+    <p style="color:var(--muted)">AI mode runs a segmentation model in your browser (first use downloads the model, ~a few MB; your photo is never uploaded). It works best on people. For product shots on a plain backdrop, solid-background mode is instant and exact.</p>`;
+    const src=document.createElement('canvas');src.width=W;src.height=H;
+    src.getContext('2d').drawImage(bmp,0,0,W,H);
+    let cutout=null; // canvas with transparent background
+    const status=t=>{$('#status').textContent=t;};
+    const compose=()=>{
+      if(!cutout)return;
+      const out=$('#result'),ctx=out.getContext('2d');
+      ctx.clearRect(0,0,W,H);
+      const bg=$('#bgMode').value;
+      if(bg!=='transparent'){ctx.fillStyle=bg==='custom'?$('#bgColor').value:bg;ctx.fillRect(0,0,W,H);}
+      ctx.drawImage(cutout,0,0);
+      $('#dl').disabled=false;
+    };
+    const solidRun=()=>{
+      status('Removing solid background…');
+      const tol=+$('#tol').value;
+      const c=document.createElement('canvas');c.width=W;c.height=H;
+      const ctx=c.getContext('2d');ctx.drawImage(src,0,0);
+      const img=ctx.getImageData(0,0,W,H),d=img.data;
+      // background color = average of four corners
+      let br=0,bg=0,bb=0,n=0;
+      for(const[cx,cy]of[[0,0],[W-1,0],[0,H-1],[W-1,H-1]]){
+        for(let y=Math.max(0,cy-4);y<Math.min(H,cy+5);y++)for(let x=Math.max(0,cx-4);x<Math.min(W,cx+5);x++){
+          const i=(y*W+x)*4;br+=d[i];bg+=d[i+1];bb+=d[i+2];n++;}}
+      br/=n;bg/=n;bb/=n;
+      const dist=i=>Math.hypot(d[i]-br,d[i+1]-bg,d[i+2]-bb);
+      const seen=new Uint8Array(W*H),stack=[];
+      const push=(x,y)=>{if(x<0||y<0||x>=W||y>=H)return;const p=y*W+x;
+        if(seen[p])return;seen[p]=1;if(dist(p*4)<=tol)stack.push(p);};
+      for(let x=0;x<W;x++){push(x,0);push(x,H-1);}
+      for(let y=0;y<H;y++){push(0,y);push(W-1,y);}
+      while(stack.length){const p=stack.pop(),x=p%W,y=(p/W)|0;
+        d[p*4+3]=0;push(x+1,y);push(x-1,y);push(x,y+1);push(x,y-1);}
+      // feather: near-background edge pixels get partial alpha
+      for(let p=0;p<W*H;p++){const i=p*4;if(d[i+3]===0)continue;
+        const dd=dist(i);if(dd<tol*1.9)d[i+3]=Math.round(255*Math.min(1,Math.max(0,(dd-tol)/(tol*0.9))));}
+      ctx.putImageData(img,0,0);
+      cutout=c;compose();status('Done — solid background removed. Adjust tolerance if edges look eaten or fringed.');
+    };
+    let seg=null;
+    const aiRun=async()=>{
+      try{
+        if(!window.SelfieSegmentation){
+          status('Downloading AI model (first use only)…');
+          const bases=['https://cdn.jsdelivr.net/npm/@mediapipe/selfie_segmentation@0.1.1675465747',
+                       'https://unpkg.com/@mediapipe/selfie_segmentation@0.1.1675465747'];
+          let loaded=false;
+          for(const base of bases){
+            try{await new Promise((res,rej)=>{const s=document.createElement('script');
+              s.src=base+'/selfie_segmentation.js';s.onload=res;s.onerror=rej;document.head.append(s);});
+              window.__segBase=base;loaded=true;break;}catch{}
+          }
+          if(!loaded)throw new Error('model script failed to load');
+        }
+        status('Running AI segmentation on your device…');
+        seg=seg||new SelfieSegmentation({locateFile:f=>`${window.__segBase||'https://cdn.jsdelivr.net/npm/@mediapipe/selfie_segmentation@0.1.1675465747'}/${f}`});
+        seg.setOptions({modelSelection:1});
+        await new Promise((res,rej)=>{
+          seg.onResults(r=>{
+            try{
+              const c=document.createElement('canvas');c.width=W;c.height=H;
+              const ctx=c.getContext('2d');
+              ctx.drawImage(src,0,0);
+              ctx.globalCompositeOperation='destination-in';
+              ctx.filter='blur(1.5px)';
+              ctx.drawImage(r.segmentationMask,0,0,W,H);
+              cutout=c;compose();
+              status('Done — AI background removed. If the subject is not a person, try solid-background mode.');
+              res();
+            }catch(e){rej(e);}
+          });
+          seg.send({image:src}).catch(rej);
+        });
+      }catch(e){status('AI mode failed ('+e.message+'). Solid-background mode still works offline.');}
+    };
+    const run=()=>{const m=$('#mode').value;$('#tolWrap').hidden=m!=='solid';
+      m==='ai'?aiRun():solidRun();};
+    $('#mode').addEventListener('change',run);
+    $('#rerun').addEventListener('click',run);
+    $('#tol').addEventListener('input',e=>{$('#tolVal').textContent=e.target.value;if($('#mode').value==='solid')solidRun();});
+    $('#bgMode').addEventListener('change',()=>{$('#bgColorWrap').hidden=$('#bgMode').value!=='custom';compose();});
+    $('#bgColor').addEventListener('input',compose);
+    $('#dl').addEventListener('click',()=>$('#result').toBlob(b=>download(file.name.replace(/\.\w+$/,'')+'-nobg.png',b),'image/png'));
+    run();
+  });
+};
+
+function canvasToBMP(canvas){
+  const ctx=canvas.getContext('2d'),{width:W,height:H}=canvas;
+  const data=ctx.getImageData(0,0,W,H).data;
+  const rowSize=Math.floor((24*W+31)/32)*4,total=54+rowSize*H;
+  const buf=new ArrayBuffer(total),v=new DataView(buf),u=new Uint8Array(buf);
+  u[0]=0x42;u[1]=0x4D;v.setUint32(2,total,true);v.setUint32(10,54,true);
+  v.setUint32(14,40,true);v.setInt32(18,W,true);v.setInt32(22,H,true);
+  v.setUint16(26,1,true);v.setUint16(28,24,true);v.setUint32(34,rowSize*H,true);
+  for(let y=0;y<H;y++){const srcY=H-1-y;let o=54+y*rowSize;
+    for(let x=0;x<W;x++){const i=(srcY*W+x)*4;u[o++]=data[i+2];u[o++]=data[i+1];u[o++]=data[i];}}
+  return new Blob([buf],{type:'image/bmp'});
+}
+const CRC_TABLE=(()=>{const t=new Uint32Array(256);
+  for(let n=0;n<256;n++){let c=n;for(let k=0;k<8;k++)c=c&1?0xEDB88320^(c>>>1):c>>>1;t[n]=c;}
+  return t;})();
+function crc32(u8){let c=0xFFFFFFFF;for(const b of u8)c=CRC_TABLE[(c^b)&0xFF]^(c>>>8);return(c^0xFFFFFFFF)>>>0;}
+async function makeZip(files){ // [{name, blob}] store-only ZIP
+  const enc=new TextEncoder(),chunks=[],central=[];let offset=0;
+  for(const f of files){
+    const data=new Uint8Array(await f.blob.arrayBuffer()),name=enc.encode(f.name),crc=crc32(data);
+    const head=new DataView(new ArrayBuffer(30));
+    head.setUint32(0,0x04034b50,true);head.setUint16(4,20,true);head.setUint16(6,0x0800,true);
+    head.setUint32(14,crc,true);head.setUint32(18,data.length,true);head.setUint32(22,data.length,true);
+    head.setUint16(26,name.length,true);
+    chunks.push(new Uint8Array(head.buffer),name,data);
+    const cen=new DataView(new ArrayBuffer(46));
+    cen.setUint32(0,0x02014b50,true);cen.setUint16(4,20,true);cen.setUint16(6,20,true);
+    cen.setUint16(8,0x0800,true);cen.setUint32(16,crc,true);
+    cen.setUint32(20,data.length,true);cen.setUint32(24,data.length,true);
+    cen.setUint16(28,name.length,true);cen.setUint32(42,offset,true);
+    central.push(new Uint8Array(cen.buffer),name);
+    offset+=30+name.length+data.length;
+  }
+  const cenSize=central.reduce((a,c)=>a+c.length,0);
+  const end=new DataView(new ArrayBuffer(22));
+  end.setUint32(0,0x06054b50,true);end.setUint16(8,files.length,true);end.setUint16(10,files.length,true);
+  end.setUint32(12,cenSize,true);end.setUint32(16,offset,true);
+  return new Blob([...chunks,...central,new Uint8Array(end.buffer)],{type:'application/zip'});
+}
+IMPL['image-format-converter']=()=>{
+  box.innerHTML=`<div class="drop" id="drop" tabindex="0">Drop images here, or click to choose (multiple OK)<br>
+  <small>PNG · JPG · WebP · GIF · BMP · SVG in — processed locally, never uploaded</small></div>
+  <input type="file" id="file" accept="image/*,.svg" multiple hidden>
+  <div id="stage"></div>`;
+  const drop=$('#drop'),fileIn=$('#file');
+  let files=[];
+  const stage=()=>{
+    if(!files.length){$('#stage').innerHTML='';return;}
+    $('#stage').innerHTML=`
+    <div class="row" style="margin-top:16px">
+      <div class="narrow"><label class="lbl">Convert to</label><select id="fmt">
+        <option value="image/png">PNG</option><option value="image/jpeg">JPEG</option>
+        <option value="image/webp">WebP</option><option value="image/avif">AVIF</option>
+        <option value="image/bmp">BMP</option></select></div>
+      <div><label class="lbl">Quality (JPEG/WebP/AVIF): <span id="qVal">90</span>%</label>
+        <input type="range" id="q" min="10" max="100" value="90"></div>
+      <div class="narrow"><label class="lbl">Max width (0 = original)</label>
+        <input type="number" id="mw" value="0" min="0"></div>
+    </div>
+    <div class="btns"><button class="btn primary" id="convert">Convert ${files.length} image${files.length>1?'s':''}</button>
+    <button class="btn" id="zip" disabled>Download all (.zip)</button></div>
+    <div id="list">${files.map((f,i)=>`<div class="row" style="align-items:center;margin:8px 0" id="row${i}">
+      <div style="flex:3;min-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(f.name)} <small style="color:var(--muted)">${fmtBytes(f.size)}</small></div>
+      <div id="res${i}" style="color:var(--muted)">waiting…</div></div>`).join('')}</div>
+    <p style="color:var(--muted)">Transparency is flattened onto white for JPEG/BMP. Animated GIFs convert their first frame. HEIC opens only in Safari.</p>`;
+    let results=[];
+    const loadBitmap=async f=>{
+      try{return await createImageBitmap(f);}catch{
+        const url=URL.createObjectURL(f);
+        const img=await new Promise((res,rej)=>{const im=new Image();im.onload=()=>res(im);im.onerror=rej;im.src=url;});
+        return img;}
+    };
+    $('#q').addEventListener('input',e=>$('#qVal').textContent=e.target.value);
+    $('#convert').addEventListener('click',async()=>{
+      const fmt=$('#fmt').value,ext={ 'image/png':'png','image/jpeg':'jpg','image/webp':'webp','image/avif':'avif','image/bmp':'bmp'}[fmt];
+      const q=+$('#q').value/100,mw=+$('#mw').value||0;
+      results=[];
+      for(let i=0;i<files.length;i++){
+        const cell=$('#res'+i);cell.textContent='converting…';
+        try{
+          const bmp=await loadBitmap(files[i]);
+          const bw=bmp.width||bmp.naturalWidth,bh=bmp.height||bmp.naturalHeight;
+          const scale=mw&&bw>mw?mw/bw:1;
+          const c=document.createElement('canvas');
+          c.width=Math.round(bw*scale);c.height=Math.round(bh*scale);
+          const ctx=c.getContext('2d');
+          if(fmt==='image/jpeg'||fmt==='image/bmp'){ctx.fillStyle='#fff';ctx.fillRect(0,0,c.width,c.height);}
+          ctx.drawImage(bmp,0,0,c.width,c.height);
+          const blob=fmt==='image/bmp'?canvasToBMP(c)
+            :await new Promise(r=>c.toBlob(r,fmt,q));
+          if(!blob||blob.type!==fmt)throw new Error('this browser cannot encode '+ext.toUpperCase());
+          const name=files[i].name.replace(/\.\w+$/,'')+'.'+ext;
+          results.push({name,blob});
+          cell.innerHTML=`${c.width}×${c.height} · ${fmtBytes(blob.size)} `;
+          const btn=document.createElement('button');btn.className='btn';btn.textContent='Download';
+          btn.addEventListener('click',()=>download(name,blob));cell.append(btn);
+        }catch(e){cell.innerHTML='<span style="color:var(--red)">failed: '+esc(e.message)+'</span>';}
+      }
+      $('#zip').disabled=!results.length;
+    });
+    $('#zip').addEventListener('click',async()=>{
+      if(results.length)download('wandtools-converted.zip',await makeZip(results));});
+  };
+  const add=list=>{files=[...files,...list].filter(f=>f.type.startsWith('image/')||/\.svg$/i.test(f.name));stage();};
+  drop.addEventListener('click',()=>fileIn.click());
+  drop.addEventListener('dragover',e=>{e.preventDefault();drop.classList.add('over');});
+  drop.addEventListener('dragleave',()=>drop.classList.remove('over'));
+  drop.addEventListener('drop',e=>{e.preventDefault();drop.classList.remove('over');add([...e.dataTransfer.files]);});
+  fileIn.addEventListener('change',()=>add([...fileIn.files]));
+};
+
 /* ---------- dispatch ---------- */
 if(slug&&IMPL[slug]){try{IMPL[slug]();}catch(e){box.innerHTML='<p class="err">This tool failed to start: '+esc(e.message)+'</p>';}}
