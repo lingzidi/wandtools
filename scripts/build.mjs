@@ -369,6 +369,18 @@ self.addEventListener('fetch', e => {
 await writeFile(path.join(dist,'favicon.svg'),`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" rx="22" fill="#14101f"/><path d="M28 76 L66 34" stroke="#f5c542" stroke-width="9" stroke-linecap="round"/><path d="M74 14 l3.5 9 9 3.5 -9 3.5 -3.5 9 -3.5 -9 -9 -3.5 9 -3.5z" fill="#a78bfa"/><circle cx="50" cy="52" r="4" fill="#fff"/></svg>`);
 await writeFile(path.join(dist,'manifest.webmanifest'),JSON.stringify({name:'WandTools',short_name:'WandTools',start_url:'/',display:'standalone',background_color:'#14101f',theme_color:'#14101f',icons:[{src:'/favicon.svg',sizes:'any',type:'image/svg+xml'}]},null,2));
 await writeFile(path.join(dist,'robots.txt'),`User-agent: *\nAllow: /\n\nSitemap: ${SITE}/sitemap.xml\n`);
+await writeFile(path.join(dist,'_headers'),`/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer
+  X-Frame-Options: SAMEORIGIN
+  Permissions-Policy: camera=(), microphone=(), geolocation=()
+
+/sw.js
+  Cache-Control: no-cache, no-store, must-revalidate
+
+/assets/*
+  Cache-Control: public, max-age=3600, stale-while-revalidate=86400
+`);
 const urls = ['/',...TOOLS.map(t=>`/tools/${t.slug}/`),'/collections/hk/','/trials/','/community/','/sdk/','/about/','/privacy/'];
 await writeFile(path.join(dist,'sitemap.xml'),`<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.map(u=>`  <url><loc>${SITE}${u}</loc><lastmod>${TODAY}</lastmod></url>`).join('\n')}\n</urlset>\n`);
 console.log(`Built ${TOOLS.length} tools (${GLOBAL_TOOLS.length} global + ${HK_TOOLS.length} regional), ${urls.length} sitemap URLs -> dist/`);

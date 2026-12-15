@@ -2687,9 +2687,15 @@ PAGES['sdk']=()=>{
   mount.innerHTML=`
   <section class="tool-about">
   <h2>Install</h2>
-  <p>One script tag. Zero build step, zero runtime dependencies.</p>
-  <div class="out">&lt;script src="https://wandtools.com/assets/wand-sdk.js"&gt;&lt;/script&gt;</div>
-  <div class="btns"><a class="btn primary" href="/assets/wand-sdk.js" download>⬇ Download wand-sdk.js (v${window.wand.version}, MIT)</a></div>
+  <p>Install from npm (includes full TypeScript <code>.d.ts</code> definitions) or drop in one browser script tag — zero dependencies.</p>
+  <div class="out">npm install wand-sdk
+
+# or direct browser script tag:
+&lt;script src="https://wandtools.com/assets/wand-sdk.js"&gt;&lt;/script&gt;</div>
+  <div class="btns">
+    <a class="btn primary" href="https://www.npmjs.com/package/wand-sdk" target="_blank" rel="noopener">📦 View wand-sdk on npm</a>
+    <a class="btn" href="/assets/wand-sdk.js" download>⬇ Download wand-sdk.js (v${window.wand.version}, MIT)</a>
+  </div>
 
   <h2>1. Unified Typed I/O &amp; Pipelines</h2>
   <div class="out">// Classic text &amp; image pipelines

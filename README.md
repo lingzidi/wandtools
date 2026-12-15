@@ -1,5 +1,9 @@
 # WandTools (`wandtools.com`)
 
+[![npm version](https://img.shields.io/npm/v/wand-sdk?label=wand-sdk&color=f5c542)](https://www.npmjs.com/package/wand-sdk)
+[![SDK License: MIT](https://img.shields.io/badge/SDK-MIT-4ade80.svg)](./LICENSE-sdk)
+[![Platform License: AGPL-3.0](https://img.shields.io/badge/Platform-AGPL--3.0-a78bfa.svg)](./LICENSE)
+
 **A local-first, programmable browser workbench — 51 zero-upload primitives (including local PNG-8 TinyPNG quantization, AES-GCM, Gzip, JSON→TS/Zod, X.509 SSL, SQL, Code Screenshots & offline QR), cross-modal pipelines, standalone offline HTML export, interactive Trials, and a zero-dependency MIT SDK.**
 
 No sign-up. No server receiving your JWTs, configs, logs, or photos. Everything computes in your browser.
@@ -43,7 +47,13 @@ When running custom JavaScript or a shared community micro-app, WandTools enforc
 
 ---
 
-## 5-Line SDK Quickstart (`wand-sdk.js`, MIT)
+## 5-Line SDK Quickstart (`wand-sdk`, MIT)
+
+```sh
+npm install wand-sdk
+```
+
+Or drop directly into any browser page:
 
 ```html
 <script src="https://wandtools.com/assets/wand-sdk.js"></script>
