@@ -1,0 +1,813 @@
+'use strict';
+const $=(s,r=document)=>r.querySelector(s), $$=(s,r=document)=>[...r.querySelectorAll(s)];
+const esc=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+const TOOLS=window.__TOOLS__||[];
+function toast(msg){const t=document.createElement('div');t.className='toast';t.textContent=msg;document.body.append(t);setTimeout(()=>t.remove(),1800);}
+async function copyText(txt){try{await navigator.clipboard.writeText(txt);toast('Copied ✓');}catch{toast('Copy failed — select and copy manually');}}
+function download(name,content,type='text/plain'){const a=document.createElement('a');a.href=URL.createObjectURL(content instanceof Blob?content:new Blob([content],{type}));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),4000);}
+const store={get(k,d){try{return JSON.parse(localStorage.getItem('wand:'+k))??d}catch{return d}},set(k,v){try{localStorage.setItem('wand:'+k,JSON.stringify(v))}catch{}}};
+
+/* ---------- command palette ---------- */
+(function(){
+  const pal=$('#palette'),input=$('#paletteInput'),list=$('#paletteList');
+  if(!pal)return;
+  let sel=0,items=[];
+  function render(q=''){
+    const query=q.trim().toLowerCase();
+    items=TOOLS.filter(t=>!query||(t.name+' '+t.tag+' '+t.kw+' '+t.cat).toLowerCase().includes(query)).slice(0,12);
+    sel=0;
+    list.innerHTML=items.map((t,i)=>`<li><a href="/tools/${t.slug}/" class="${i===sel?'sel':''}"><span>${esc(t.icon)}</span>${esc(t.name)}<small>${esc(t.cat)}</small></a></li>`).join('')||'<li><a>No match</a></li>';
+  }
+  function open(){pal.hidden=false;input.value='';render();input.focus();}
+  function close(){pal.hidden=true;}
+  $('#paletteBtn')?.addEventListener('click',open);
+  pal.addEventListener('click',e=>{if(e.target===pal)close();});
+  input.addEventListener('input',()=>render(input.value));
+  document.addEventListener('keydown',e=>{
+    if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();pal.hidden?open():close();}
+    if(pal.hidden)return;
+    if(e.key==='Escape')close();
+    if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();sel=Math.max(0,Math.min(items.length-1,sel+(e.key==='ArrowDown'?1:-1)));$$('#paletteList a').forEach((a,i)=>a.classList.toggle('sel',i===sel));}
+    if(e.key==='Enter'&&items[sel])location.href='/tools/'+items[sel].slug+'/';
+  });
+})();
+
+/* ---------- home page ---------- */
+(function(){
+  const grid=$('#toolGrid');if(!grid)return;
+  const search=$('#homeSearch'),count=$('#toolCount'),none=$('#noResults');
+  let cat='All';
+  function apply(){
+    const q=search.value.trim().toLowerCase();let shown=0;
+    $$('.card',grid).forEach(c=>{
+      const ok=(cat==='All'||c.dataset.cat===cat)&&(!q||c.dataset.search.includes(q));
+      c.hidden=!ok;if(ok)shown++;
+    });
+    count.textContent=shown;none.hidden=shown>0;
+  }
+  search.addEventListener('input',apply);
+  $$('#catChips .chip').forEach(ch=>ch.addEventListener('click',()=>{
+    $$('#catChips .chip').forEach(x=>x.classList.remove('on'));ch.classList.add('on');cat=ch.dataset.cat;apply();
+  }));
+  const card=t=>`<a class="card" href="/tools/${t.slug}/"><span class="card-icon">${esc(t.icon)}</span><span class="card-body"><strong>${esc(t.name)}</strong><small>${esc(t.tag)}</small></span><span class="card-cat">${esc(t.cat)}</span></a>`;
+  const bySlug=s=>TOOLS.find(t=>t.slug===s);
+  const recent=store.get('recent',[]).map(bySlug).filter(Boolean);
+  if(recent.length){$('#recentWrap').hidden=false;$('#recentGrid').innerHTML=recent.map(card).join('');}
+  const favs=store.get('favs',[]).map(bySlug).filter(Boolean);
+  if(favs.length){$('#favWrap').hidden=false;$('#favGrid').innerHTML=favs.map(card).join('');}
+})();
+
+/* ---------- tool page shell ---------- */
+const slug=document.body.dataset.tool;
+if(slug){
+  const recent=[slug,...store.get('recent',[]).filter(s=>s!==slug)].slice(0,4);
+  store.set('recent',recent);
+  const favBtn=$('#favBtn');
+  const paint=()=>{const on=store.get('favs',[]).includes(slug);favBtn.textContent=on?'★':'☆';favBtn.classList.toggle('on',on);};
+  favBtn.addEventListener('click',()=>{
+    let favs=store.get('favs',[]);
+    favs=favs.includes(slug)?favs.filter(s=>s!==slug):[slug,...favs];
+    store.set('favs',favs);paint();toast(favs.includes(slug)?'Added to favourites ★':'Removed from favourites');
+  });
+  paint();
+}
+
+/* ---------- shared builders ---------- */
+const box=$('#toolBox');
+function ioTool({inputLabel='Input',outputLabel='Output',placeholder='',sample='',buttons=[],run,mono=true}){
+  box.innerHTML=`
+  <label class="lbl" for="in">${inputLabel}</label>
+  <textarea id="in" placeholder="${esc(placeholder)}" spellcheck="false">${esc(sample)}</textarea>
+  <div class="btns">${buttons.map((b,i)=>`<button type="button" class="btn ${b.primary?'primary':''}" data-b="${i}">${b.label}</button>`).join('')}
+  <button type="button" class="btn" id="copyBtn">Copy result</button>
+  <button type="button" class="btn" id="clearBtn">Clear</button></div>
+  <label class="lbl">${outputLabel}</label>
+  <div class="out" id="out"></div><p class="err" id="err"></p>`;
+  const inp=$('#in'),out=$('#out'),err=$('#err');
+  const api={inp,out,err,set(v){out.textContent=v;err.textContent='';},fail(m){err.textContent=m;}};
+  buttons.forEach((b,i)=>$(`[data-b="${i}"]`).addEventListener('click',()=>{try{b.fn(api)}catch(e){api.fail(e.message)}}));
+  $('#copyBtn').addEventListener('click',()=>copyText(out.textContent));
+  $('#clearBtn').addEventListener('click',()=>{inp.value='';out.textContent='';err.textContent='';inp.focus();});
+  if(run){const go=()=>{try{run(api)}catch(e){api.fail(e.message)}};inp.addEventListener('input',go);go();}
+  return api;
+}
+const b64enc=s=>btoa(String.fromCharCode(...new TextEncoder().encode(s)));
+const b64dec=s=>new TextDecoder().decode(Uint8Array.from(atob(s.replace(/\s/g,'')),c=>c.charCodeAt(0)));
+
+const IMPL={};
+
+/* ---------- developer ---------- */
+IMPL['json-formatter']=()=>{
+  const api=ioTool({placeholder:'{"paste":"your JSON here"}',buttons:[
+    {label:'Format',primary:true,fn:a=>a.set(JSON.stringify(JSON.parse(a.inp.value),null,2))},
+    {label:'Minify',fn:a=>a.set(JSON.stringify(JSON.parse(a.inp.value)))},
+    {label:'Sort keys',fn:a=>{const sort=v=>Array.isArray(v)?v.map(sort):v&&typeof v==='object'?Object.fromEntries(Object.keys(v).sort().map(k=>[k,sort(v[k])])):v;a.set(JSON.stringify(sort(JSON.parse(a.inp.value)),null,2));}},
+    {label:'Validate',fn:a=>{JSON.parse(a.inp.value);a.set('✓ Valid JSON');}},
+  ]});
+  api.inp.addEventListener('input',()=>{if(!api.inp.value.trim()){api.out.textContent='';api.err.textContent='';return;}try{api.set(JSON.stringify(JSON.parse(api.inp.value),null,2));}catch(e){api.fail('Invalid JSON: '+e.message);}});
+};
+IMPL['base64']=()=>ioTool({placeholder:'Type or paste text…',buttons:[
+  {label:'Encode →',primary:true,fn:a=>a.set(b64enc(a.inp.value))},
+  {label:'← Decode',fn:a=>a.set(b64dec(a.inp.value))},
+]});
+IMPL['url-encoder']=()=>ioTool({placeholder:'https://example.com/?q=香港 美食',buttons:[
+  {label:'Encode',primary:true,fn:a=>a.set(encodeURIComponent(a.inp.value))},
+  {label:'Encode full URL',fn:a=>a.set(encodeURI(a.inp.value))},
+  {label:'Decode',fn:a=>a.set(decodeURIComponent(a.inp.value.replace(/\+/g,' ')))},
+]});
+IMPL['jwt-decoder']=()=>ioTool({inputLabel:'JWT token',outputLabel:'Decoded',placeholder:'eyJhbGciOi…',run:a=>{
+  const v=a.inp.value.trim();if(!v){a.out.textContent='';a.err.textContent='';return;}
+  const parts=v.split('.');if(parts.length<2)throw new Error('A JWT has three dot-separated parts.');
+  const dec=p=>JSON.parse(b64dec(p.replace(/-/g,'+').replace(/_/g,'/').padEnd(Math.ceil(p.length/4)*4,'=')));
+  const head=dec(parts[0]),pay=dec(parts[1]);
+  let extra='';
+  if(pay.exp)extra+=`\nExpires: ${new Date(pay.exp*1000).toLocaleString()} (${pay.exp*1000>Date.now()?'still valid':'EXPIRED'})`;
+  if(pay.iat)extra+=`\nIssued:  ${new Date(pay.iat*1000).toLocaleString()}`;
+  a.set(`HEADER\n${JSON.stringify(head,null,2)}\n\nPAYLOAD\n${JSON.stringify(pay,null,2)}${extra}\n\nSignature is not verified — decoding only.`);
+}});
+IMPL['uuid-generator']=()=>{
+  box.innerHTML=`<div class="row"><div class="narrow"><label class="lbl">How many</label><input type="number" id="n" value="5" min="1" max="1000"></div>
+  <div class="checks"><label><input type="checkbox" id="upper"> UPPERCASE</label><label><input type="checkbox" id="braces"> {braces}</label></div></div>
+  <div class="btns"><button class="btn primary" id="gen">Generate</button><button class="btn" id="cp">Copy all</button></div>
+  <div class="out" id="out"></div>`;
+  const gen=()=>{const n=Math.min(1000,Math.max(1,+$('#n').value||1));
+    $('#out').textContent=Array.from({length:n},()=>{let u=crypto.randomUUID();if($('#upper').checked)u=u.toUpperCase();if($('#braces').checked)u='{'+u+'}';return u;}).join('\n');};
+  $('#gen').addEventListener('click',gen);$('#cp').addEventListener('click',()=>copyText($('#out').textContent));gen();
+};
+IMPL['hash-generator']=()=>{
+  box.innerHTML=`<label class="lbl">Text to hash</label><textarea id="in" placeholder="Type anything…"></textarea>
+  <div class="btns">${['SHA-1','SHA-256','SHA-384','SHA-512'].map((h,i)=>`<button class="btn ${i===1?'primary':''}" data-h="${h}">${h}</button>`).join('')}
+  <button class="btn" id="cp">Copy</button></div><div class="out" id="out"></div>`;
+  const run=async algo=>{const buf=await crypto.subtle.digest(algo,new TextEncoder().encode($('#in').value));
+    $('#out').textContent=algo+': '+[...new Uint8Array(buf)].map(b=>b.toString(16).padStart(2,'0')).join('');};
+  $$('[data-h]').forEach(b=>b.addEventListener('click',()=>run(b.dataset.h)));
+  $('#in').addEventListener('input',()=>run('SHA-256'));
+  $('#cp').addEventListener('click',()=>copyText($('#out').textContent.replace(/^SHA-\d+: /,'')));
+};
+IMPL['regex-tester']=()=>{
+  box.innerHTML=`<div class="row"><div style="flex:3"><label class="lbl">Pattern</label><input type="text" id="pat" value="\\b\\w+@\\w+\\.\\w+\\b" spellcheck="false"></div>
+  <div class="narrow"><label class="lbl">Flags</label><input type="text" id="flags" value="gi" spellcheck="false"></div></div>
+  <label class="lbl" style="margin-top:14px">Test text</label><textarea id="in">Contact alice@example.com or bob@test.org for details.</textarea>
+  <p class="err" id="err"></p><label class="lbl">Matches</label><div class="out" id="out"></div>`;
+  const run=()=>{const err=$('#err'),out=$('#out');err.textContent='';
+    try{
+      let flags=$('#flags').value;if(!flags.includes('g'))flags+='g';
+      const re=new RegExp($('#pat').value,flags),text=$('#in').value;
+      const ms=[...text.matchAll(re)];
+      let html='',last=0;
+      for(const m of ms){html+=esc(text.slice(last,m.index))+'<mark>'+esc(m[0])+'</mark>';last=m.index+m[0].length;if(m[0]==='')last++;}
+      html+=esc(text.slice(last));
+      out.innerHTML=`<strong>${ms.length} match${ms.length===1?'':'es'}</strong>\n\n`+html+(ms.some(m=>m.length>1)?'\n\nGroups:\n'+ms.map((m,i)=>`#${i+1}: ${m.slice(1).map(g=>JSON.stringify(g??null)).join(', ')}`).join('\n'):'');
+    }catch(e){err.textContent='Invalid regex: '+e.message;out.textContent='';}};
+  ['pat','flags','in'].forEach(id=>$('#'+id).addEventListener('input',run));run();
+};
+IMPL['timestamp-converter']=()=>{
+  box.innerHTML=`<div class="row"><div><label class="lbl">Unix timestamp (s or ms)</label><input type="text" id="ts" inputmode="numeric"></div>
+  <div><label class="lbl">Date & time</label><input type="datetime-local" id="dt" step="1"></div></div>
+  <div class="btns"><button class="btn primary" id="now">Now</button><button class="btn" id="cp">Copy result</button></div>
+  <div class="out" id="out"></div><p class="err" id="err"></p>`;
+  const show=ms=>{const d=new Date(ms);
+    $('#out').textContent=`Local:  ${d.toLocaleString()}\nUTC:    ${d.toUTCString()}\nISO:    ${d.toISOString()}\nSeconds: ${Math.floor(ms/1000)}\nMillis:  ${ms}`;$('#err').textContent='';};
+  $('#ts').addEventListener('input',()=>{const v=$('#ts').value.trim();if(!v)return;
+    const n=Number(v);if(!isFinite(n)){$('#err').textContent='Not a number.';return;}
+    show(Math.abs(n)<1e12?n*1000:n);});
+  $('#dt').addEventListener('input',()=>{const v=$('#dt').value;if(v)show(new Date(v).getTime());});
+  $('#now').addEventListener('click',()=>{const n=Date.now();$('#ts').value=Math.floor(n/1000);show(n);});
+  $('#cp').addEventListener('click',()=>copyText($('#out').textContent));
+  $('#now').click();
+};
+IMPL['cron-parser']=()=>ioTool({inputLabel:'Cron expression (5 fields)',placeholder:'*/15 9-17 * * 1-5',sample:'*/15 9-17 * * 1-5',run:a=>{
+  const f=a.inp.value.trim().split(/\s+/);if(f.length!==5)throw new Error('Expected 5 fields: minute hour day-of-month month day-of-week.');
+  const names={min:'minute',hour:'hour',dom:'day of month',mon:'month',dow:'day of week'};
+  const DOW=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
+  const MON=['','January','February','March','April','May','June','July','August','September','October','November','December'];
+  const describe=(v,kind)=>{
+    if(v==='*')return 'every '+names[kind];
+    if(v.startsWith('*/'))return `every ${v.slice(2)} ${names[kind]}s`;
+    const one=x=>kind==='dow'?DOW[+x%7]:kind==='mon'?MON[+x]:x;
+    return v.split(',').map(p=>p.includes('-')?`${one(p.split('-')[0])} through ${one(p.split('-')[1])}`:one(p)).join(', ');
+  };
+  const match=(v,val)=>v==='*'||v.split(',').some(p=>{
+    if(p.startsWith('*/'))return val%+p.slice(2)===0;
+    if(p.includes('-')){const[x,y]=p.split('-').map(Number);return val>=x&&val<=y;}
+    return +p===val;});
+  const next=[];const d=new Date();d.setSeconds(0,0);d.setMinutes(d.getMinutes()+1);
+  for(let i=0;i<527040&&next.length<5;i++){ 
+    if(match(f[0],d.getMinutes())&&match(f[1],d.getHours())&&match(f[2],d.getDate())&&match(f[3],d.getMonth()+1)&&match(f[4],d.getDay()))next.push(new Date(d));
+    d.setMinutes(d.getMinutes()+1);
+  }
+  a.set(`Minute: ${describe(f[0],'min')} · Hour: ${describe(f[1],'hour')} · Day of month: ${describe(f[2],'dom')} · Month: ${describe(f[3],'mon')} · Day of week: ${describe(f[4],'dow')}.\n\nNext runs:\n${next.map(x=>'• '+x.toLocaleString()).join('\n')||'(none in the next year)'}`);
+}});
+IMPL['slug-generator']=()=>ioTool({placeholder:'10 Best Cafés in Hong Kong — 2026 Guide!',run:a=>{
+  a.set(a.inp.value.normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/&/g,' and ').replace(/[^a-z0-9\u4e00-\u9fff]+/g,'-').replace(/^-+|-+$/g,''));
+}});
+function parseCSV(text){
+  const rows=[];let row=[],cur='',q=false;
+  for(let i=0;i<text.length;i++){const c=text[i];
+    if(q){if(c==='"'&&text[i+1]==='"'){cur+='"';i++;}else if(c==='"')q=false;else cur+=c;}
+    else if(c==='"')q=true;
+    else if(c===','){row.push(cur);cur='';}
+    else if(c==='\n'){row.push(cur.replace(/\r$/,''));rows.push(row);row=[];cur='';}
+    else cur+=c;}
+  if(cur!==''||row.length){row.push(cur.replace(/\r$/,''));rows.push(row);}
+  return rows.filter(r=>r.length>1||r[0]!=='');
+}
+IMPL['csv-json']=()=>ioTool({placeholder:'name,age,city\nAlice,30,Hong Kong',buttons:[
+  {label:'CSV → JSON',primary:true,fn:a=>{const rows=parseCSV(a.inp.value);if(rows.length<2)throw new Error('Need a header row plus at least one data row.');
+    const head=rows[0];a.set(JSON.stringify(rows.slice(1).map(r=>Object.fromEntries(head.map((h,i)=>[h,r[i]??'']))),null,2));}},
+  {label:'JSON → CSV',fn:a=>{const data=JSON.parse(a.inp.value);if(!Array.isArray(data)||!data.length)throw new Error('Expected a non-empty JSON array of objects.');
+    const head=[...new Set(data.flatMap(o=>Object.keys(o)))];
+    const cell=v=>{const s=v==null?'':String(v);return /[",\n]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s;};
+    a.set([head.join(','),...data.map(o=>head.map(h=>cell(o[h])).join(','))].join('\n'));}},
+]});
+IMPL['number-base']=()=>{
+  box.innerHTML=`<div class="row"><div><label class="lbl">Number</label><input type="text" id="n" value="255" spellcheck="false"></div>
+  <div class="narrow"><label class="lbl">Input base</label><select id="base"><option value="2">Binary (2)</option><option value="8">Octal (8)</option><option value="10" selected>Decimal (10)</option><option value="16">Hex (16)</option></select></div></div>
+  <div class="out" id="out" style="margin-top:16px"></div><p class="err" id="err"></p>`;
+  const run=()=>{const v=$('#n').value.trim().replace(/^0[xbo]/i,'');$('#err').textContent='';
+    if(!v){$('#out').textContent='';return;}
+    try{const base=BigInt($('#base').value);let n=0n;
+      for(const ch of v.toLowerCase()){const d=BigInt(parseInt(ch,36));if(isNaN(Number(d))||d>=base)throw new Error(`"${ch}" is not valid in base ${base}.`);n=n*base+d;}
+      $('#out').textContent=`Binary:  ${n.toString(2)}\nOctal:   ${n.toString(8)}\nDecimal: ${n.toString(10)}\nHex:     ${n.toString(16).toUpperCase()}`;
+    }catch(e){$('#err').textContent=e.message;$('#out').textContent='';}};
+  $('#n').addEventListener('input',run);$('#base').addEventListener('change',run);run();
+};
+IMPL['subnet-calculator']=()=>{
+  box.innerHTML=`<div class="row"><div><label class="lbl">IP address / CIDR</label><input type="text" id="ip" value="192.168.1.10/24" spellcheck="false"></div></div>
+  <div class="out" id="out" style="margin-top:16px"></div><p class="err" id="err"></p>`;
+  const run=()=>{const m=$('#ip').value.trim().match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)(?:\/(\d+))?$/);$('#err').textContent='';
+    if(!m){$('#err').textContent='Enter like 192.168.1.10/24';$('#out').textContent='';return;}
+    const oct=m.slice(1,5).map(Number),cidr=m[5]==null?24:+m[5];
+    if(oct.some(o=>o>255)||cidr>32){$('#err').textContent='Octets must be 0–255 and CIDR 0–32.';return;}
+    const ip=oct.reduce((a,o)=>a*256+o,0),mask=cidr===0?0:(0xFFFFFFFF<<(32-cidr))>>>0;
+    const net=(ip&mask)>>>0,bcast=(net|(~mask>>>0))>>>0;
+    const fmt=n=>[24,16,8,0].map(s=>(n>>>s)&255).join('.');
+    const hosts=cidr>=31?Math.pow(2,32-cidr):Math.pow(2,32-cidr)-2;
+    $('#out').textContent=`Network:   ${fmt(net)}/${cidr}\nBroadcast: ${fmt(bcast)}\nNetmask:   ${fmt(mask)}\nWildcard:  ${fmt(~mask>>>0)}\nFirst host: ${cidr>=31?fmt(net):fmt(net+1)}\nLast host:  ${cidr>=31?fmt(bcast):fmt(bcast-1)}\nUsable hosts: ${hosts.toLocaleString()}`;};
+  $('#ip').addEventListener('input',run);run();
+};
+
+/* ---------- text ---------- */
+IMPL['word-counter']=()=>{
+  box.innerHTML=`<label class="lbl">Your text</label><textarea id="in" placeholder="Start typing or paste…" style="min-height:210px"></textarea>
+  <div class="stats" id="stats"></div>`;
+  const run=()=>{const t=$('#in').value;
+    const words=(t.match(/[\p{L}\p{N}]+(?:['’-][\p{L}\p{N}]+)*/gu)||[]).length;
+    const cjk=(t.match(/[\u4e00-\u9fff\u3400-\u4dbf]/g)||[]).length;
+    const sentences=(t.match(/[^.!?。！？]+[.!?。！？]+/g)||[]).length;
+    const paras=t.split(/\n\s*\n/).filter(p=>p.trim()).length;
+    const mins=Math.max(words/200,cjk/400);
+    const items=[[words+cjk,'Words + 字'],[t.length,'Characters'],[t.replace(/\s/g,'').length,'No spaces'],[sentences,'Sentences'],[paras,'Paragraphs'],[mins<1?'<1 min':Math.round(mins)+' min','Reading time']];
+    $('#stats').innerHTML=items.map(([v,l])=>`<div class="stat"><b>${v}</b><span>${l}</span></div>`).join('');};
+  $('#in').addEventListener('input',run);run();
+};
+IMPL['case-converter']=()=>{
+  const words=s=>s.replace(/([a-z0-9])([A-Z])/g,'$1 $2').split(/[^A-Za-z0-9\u4e00-\u9fff]+/).filter(Boolean);
+  const cap=w=>w.charAt(0).toUpperCase()+w.slice(1).toLowerCase();
+  ioTool({placeholder:'the quick brown fox',buttons:[
+    {label:'UPPERCASE',fn:a=>a.set(a.inp.value.toUpperCase())},
+    {label:'lowercase',fn:a=>a.set(a.inp.value.toLowerCase())},
+    {label:'Title Case',primary:true,fn:a=>a.set(words(a.inp.value).map(cap).join(' '))},
+    {label:'Sentence case',fn:a=>a.set(a.inp.value.toLowerCase().replace(/(^\s*\w|[.!?]\s*\w)/g,c=>c.toUpperCase()))},
+    {label:'camelCase',fn:a=>a.set(words(a.inp.value).map((w,i)=>i?cap(w):w.toLowerCase()).join(''))},
+    {label:'PascalCase',fn:a=>a.set(words(a.inp.value).map(cap).join(''))},
+    {label:'snake_case',fn:a=>a.set(words(a.inp.value).map(w=>w.toLowerCase()).join('_'))},
+    {label:'kebab-case',fn:a=>a.set(words(a.inp.value).map(w=>w.toLowerCase()).join('-'))},
+    {label:'aLtErNaTiNg',fn:a=>a.set([...a.inp.value].map((c,i)=>i%2?c.toUpperCase():c.toLowerCase()).join(''))},
+  ]});
+};
+IMPL['diff-checker']=()=>{
+  box.innerHTML=`<div class="row"><div><label class="lbl">Original</label><textarea id="a">line one
+line two
+line three</textarea></div>
+  <div><label class="lbl">Changed</label><textarea id="b">line one
+line 2
+line three
+line four</textarea></div></div>
+  <div class="btns"><button class="btn primary" id="go">Compare</button></div>
+  <div class="out" id="out"></div>`;
+  const run=()=>{
+    const A=$('#a').value.split('\n'),B=$('#b').value.split('\n');
+    const dp=Array.from({length:A.length+1},()=>new Uint16Array(B.length+1));
+    for(let i=A.length-1;i>=0;i--)for(let j=B.length-1;j>=0;j--)dp[i][j]=A[i]===B[j]?dp[i+1][j+1]+1:Math.max(dp[i+1][j],dp[i][j+1]);
+    let i=0,j=0,html='',add=0,del=0;
+    while(i<A.length&&j<B.length){
+      if(A[i]===B[j]){html+='  '+esc(A[i])+'\n';i++;j++;}
+      else if(dp[i+1][j]>=dp[i][j+1]){html+=`<span class="diff-del">- ${esc(A[i])}</span>\n`;i++;del++;}
+      else{html+=`<span class="diff-add">+ ${esc(B[j])}</span>\n`;j++;add++;}
+    }
+    while(i<A.length){html+=`<span class="diff-del">- ${esc(A[i++])}</span>\n`;del++;}
+    while(j<B.length){html+=`<span class="diff-add">+ ${esc(B[j++])}</span>\n`;add++;}
+    $('#out').innerHTML=`<strong>+${add} added · −${del} removed</strong>\n\n`+html;
+  };
+  $('#go').addEventListener('click',run);['a','b'].forEach(id=>$('#'+id).addEventListener('input',run));run();
+};
+IMPL['lorem-ipsum']=()=>{
+  box.innerHTML=`<div class="row"><div class="narrow"><label class="lbl">Amount</label><input type="number" id="n" value="3" min="1" max="100"></div>
+  <div class="narrow"><label class="lbl">Unit</label><select id="unit"><option value="p">Paragraphs</option><option value="s">Sentences</option><option value="w">Words</option></select></div></div>
+  <div class="btns"><button class="btn primary" id="gen">Generate</button><button class="btn" id="cp">Copy</button></div>
+  <div class="out" id="out" style="font-family:inherit"></div>`;
+  const W='lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor incididunt ut labore et dolore magna aliqua enim ad minim veniam quis nostrud exercitation ullamco laboris nisi aliquip ex ea commodo consequat duis aute irure in reprehenderit voluptate velit esse cillum fugiat nulla pariatur'.split(' ');
+  const rnd=n=>{const a=new Uint32Array(1);crypto.getRandomValues(a);return a[0]%n;};
+  const sentence=()=>{const n=6+rnd(10);const w=Array.from({length:n},()=>W[rnd(W.length)]);w[0]=w[0][0].toUpperCase()+w[0].slice(1);return w.join(' ')+'.';};
+  const para=()=>Array.from({length:4+rnd(4)},sentence).join(' ');
+  const gen=()=>{const n=Math.min(100,Math.max(1,+$('#n').value||1)),u=$('#unit').value;
+    $('#out').textContent=u==='p'?Array.from({length:n},para).join('\n\n'):u==='s'?Array.from({length:n},sentence).join(' '):Array.from({length:n},()=>W[rnd(W.length)]).join(' ');};
+  $('#gen').addEventListener('click',gen);$('#cp').addEventListener('click',()=>copyText($('#out').textContent));gen();
+};
+IMPL['markdown-preview']=()=>{
+  box.innerHTML=`<div class="row"><div><label class="lbl">Markdown</label><textarea id="in" style="min-height:260px"># Hello WandTools
+
+Write **bold**, *italic* and \`code\`.
+
+- Client-side
+- Private
+- Fast
+
+&gt; Nothing is uploaded.
+
+[wandtools.com](https://wandtools.com)</textarea></div>
+  <div><label class="lbl">Preview</label><div class="md-preview" id="out"></div></div></div>
+  <div class="btns"><button class="btn" id="cpHtml">Copy HTML</button><button class="btn" id="dl">Download .html</button></div>`;
+  const inline=s=>esc(s)
+    .replace(/`([^`]+)`/g,'<code>$1</code>')
+    .replace(/\*\*([^*]+)\*\*/g,'<strong>$1</strong>')
+    .replace(/\*([^*]+)\*/g,'<em>$1</em>')
+    .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g,'<a href="$2" rel="noopener">$1</a>');
+  const render=md=>{
+    const lines=md.split('\n');let html='',inList=false;
+    for(const line of lines){
+      const h=line.match(/^(#{1,6})\s+(.*)/),li=line.match(/^\s*[-*]\s+(.*)/),bq=line.match(/^>\s?(.*)/);
+      if(li){if(!inList){html+='<ul>';inList=true;}html+=`<li>${inline(li[1])}</li>`;continue;}
+      if(inList){html+='</ul>';inList=false;}
+      if(h)html+=`<h${h[1].length}>${inline(h[2])}</h${h[1].length}>`;
+      else if(bq)html+=`<blockquote>${inline(bq[1])}</blockquote>`;
+      else if(/^---+$/.test(line.trim()))html+='<hr>';
+      else if(line.trim())html+=`<p>${inline(line)}</p>`;
+    }
+    if(inList)html+='</ul>';
+    return html;
+  };
+  const run=()=>{$('#out').innerHTML=render($('#in').value);};
+  $('#in').addEventListener('input',run);run();
+  $('#cpHtml').addEventListener('click',()=>copyText($('#out').innerHTML));
+  $('#dl').addEventListener('click',()=>download('document.html',`<!doctype html><meta charset="utf-8"><title>Document</title>${$('#out').innerHTML}`,'text/html'));
+};
+IMPL['text-sorter']=()=>ioTool({inputLabel:'One item per line',placeholder:'banana\napple\nbanana\ncherry',buttons:[
+  {label:'Sort A–Z',primary:true,fn:a=>a.set(a.inp.value.split('\n').sort((x,y)=>x.localeCompare(y)).join('\n'))},
+  {label:'Sort Z–A',fn:a=>a.set(a.inp.value.split('\n').sort((x,y)=>y.localeCompare(x)).join('\n'))},
+  {label:'Remove duplicates',fn:a=>a.set([...new Set(a.inp.value.split('\n'))].join('\n'))},
+  {label:'Remove empty lines',fn:a=>a.set(a.inp.value.split('\n').filter(l=>l.trim()).join('\n'))},
+  {label:'Trim each line',fn:a=>a.set(a.inp.value.split('\n').map(l=>l.trim()).join('\n'))},
+  {label:'Shuffle',fn:a=>{const l=a.inp.value.split('\n');for(let i=l.length-1;i>0;i--){const j=crypto.getRandomValues(new Uint32Array(1))[0]%(i+1);[l[i],l[j]]=[l[j],l[i]];}a.set(l.join('\n'));}},
+  {label:'Reverse lines',fn:a=>a.set(a.inp.value.split('\n').reverse().join('\n'))},
+]});
+
+/* ---------- security / design ---------- */
+IMPL['password-generator']=()=>{
+  box.innerHTML=`<label class="lbl">Length: <span id="lenVal">16</span></label>
+  <input type="range" id="len" min="6" max="64" value="16">
+  <div class="checks">
+  <label><input type="checkbox" id="lower" checked> abc</label>
+  <label><input type="checkbox" id="upper" checked> ABC</label>
+  <label><input type="checkbox" id="digits" checked> 123</label>
+  <label><input type="checkbox" id="symbols" checked> !@#</label>
+  <label><input type="checkbox" id="ambig"> Avoid ambiguous (0O1lI)</label></div>
+  <div class="out" id="out" style="font-size:19px;text-align:center"></div>
+  <p id="strength" style="text-align:center;color:var(--muted)"></p>
+  <div class="btns" style="justify-content:center"><button class="btn primary" id="gen">Generate</button><button class="btn" id="cp">Copy</button></div>`;
+  const gen=()=>{
+    let pool=($('#lower').checked?'abcdefghijklmnopqrstuvwxyz':'')+($('#upper').checked?'ABCDEFGHIJKLMNOPQRSTUVWXYZ':'')+($('#digits').checked?'0123456789':'')+($('#symbols').checked?'!@#$%^&*()-_=+[]{};:,.<>?':'');
+    if($('#ambig').checked)pool=pool.replace(/[0O1lI]/g,'');
+    if(!pool){$('#out').textContent='Select at least one character set.';return;}
+    const len=+$('#len').value,bytes=new Uint32Array(len);crypto.getRandomValues(bytes);
+    const pw=[...bytes].map(b=>pool[b%pool.length]).join('');
+    $('#out').textContent=pw;
+    const bits=Math.round(len*Math.log2(pool.length));
+    $('#strength').textContent=`~${bits} bits of entropy — ${bits<50?'weak':bits<80?'fair':bits<110?'strong':'very strong'}. Generated locally, never transmitted.`;
+  };
+  $('#len').addEventListener('input',e=>{$('#lenVal').textContent=e.target.value;gen();});
+  $$('.checks input').forEach(c=>c.addEventListener('change',gen));
+  $('#gen').addEventListener('click',gen);$('#cp').addEventListener('click',()=>copyText($('#out').textContent));gen();
+};
+function hexToRgb(h){h=h.replace('#','');if(h.length===3)h=[...h].map(c=>c+c).join('');const n=parseInt(h,16);return[(n>>16)&255,(n>>8)&255,n&255];}
+function rgbToHex(r,g,b){return '#'+[r,g,b].map(v=>Math.round(Math.max(0,Math.min(255,v))).toString(16).padStart(2,'0')).join('').toUpperCase();}
+function rgbToHsl(r,g,b){r/=255;g/=255;b/=255;const mx=Math.max(r,g,b),mn=Math.min(r,g,b);let h=0,s=0;const l=(mx+mn)/2;
+  if(mx!==mn){const d=mx-mn;s=l>0.5?d/(2-mx-mn):d/(mx+mn);
+    h=mx===r?(g-b)/d+(g<b?6:0):mx===g?(b-r)/d+2:(r-g)/d+4;h*=60;}
+  return[Math.round(h),Math.round(s*100),Math.round(l*100)];}
+function hslToRgb(h,s,l){s/=100;l/=100;const k=n=>(n+h/30)%12,a=s*Math.min(l,1-l);
+  const f=n=>l-a*Math.max(-1,Math.min(k(n)-3,Math.min(9-k(n),1)));
+  return[f(0)*255,f(8)*255,f(4)*255];}
+IMPL['color-converter']=()=>{
+  box.innerHTML=`<div class="row"><div class="narrow"><label class="lbl">Pick</label><input type="color" id="pick" value="#f5c542"></div>
+  <div><label class="lbl">HEX</label><input type="text" id="hex" value="#F5C542" spellcheck="false"></div></div>
+  <div class="out" id="out" style="margin-top:16px"></div>
+  <label class="lbl" style="margin-top:18px">Harmonious palette (click to copy)</label>
+  <div class="swatches" id="pal"></div>`;
+  const render=hex=>{
+    if(!/^#?[0-9a-fA-F]{3}([0-9a-fA-F]{3})?$/.test(hex.trim()))return;
+    const[r,g,b]=hexToRgb(hex.trim()),[h,s,l]=rgbToHsl(r,g,b);
+    $('#pick').value=rgbToHex(r,g,b);
+    $('#out').textContent=`HEX: ${rgbToHex(r,g,b)}\nRGB: rgb(${r}, ${g}, ${b})\nHSL: hsl(${h}, ${s}%, ${l}%)\nCSS variable: --color: ${rgbToHex(r,g,b)};`;
+    const variants=[['Base',h],['Complementary',h+180],['Analogous −30°',h-30],['Analogous +30°',h+30],['Triadic +120°',h+120],['Triadic +240°',h+240]];
+    $('#pal').innerHTML=variants.map(([name,hh])=>{
+      const c=rgbToHex(...hslToRgb(((hh%360)+360)%360,s,l));
+      const dark=rgbToHsl(...hexToRgb(c))[2]<55;
+      return `<div class="swatch" data-c="${c}" style="background:${c};color:${dark?'#fff':'#14101f'}">${name}<br>${c}</div>`;}).join('');
+    $$('.swatch').forEach(sw=>sw.addEventListener('click',()=>copyText(sw.dataset.c)));
+  };
+  $('#pick').addEventListener('input',e=>{$('#hex').value=e.target.value.toUpperCase();render(e.target.value);});
+  $('#hex').addEventListener('input',e=>render(e.target.value));
+  render('#F5C542');
+};
+IMPL['gradient-generator']=()=>{
+  box.innerHTML=`<div class="row">
+  <div class="narrow"><label class="lbl">Color 1</label><input type="color" id="c1" value="#f5c542"></div>
+  <div class="narrow"><label class="lbl">Color 2</label><input type="color" id="c2" value="#a78bfa"></div>
+  <div class="narrow"><label class="lbl">Color 3 (optional)</label><input type="color" id="c3" value="#38bdf8"></div>
+  <div><label class="lbl">Angle: <span id="angVal">135</span>°</label><input type="range" id="ang" min="0" max="360" value="135"></div></div>
+  <div class="checks"><label><input type="checkbox" id="use3"> Use third color</label></div>
+  <div id="prev" style="height:190px;border-radius:14px;border:1px solid var(--line)"></div>
+  <div class="out" id="out" style="margin-top:14px"></div>
+  <div class="btns"><button class="btn primary" id="cp">Copy CSS</button></div>`;
+  const run=()=>{const cols=[$('#c1').value,$('#c2').value];if($('#use3').checked)cols.splice(1,0,$('#c3').value);
+    const css=`background: linear-gradient(${$('#ang').value}deg, ${cols.join(', ')});`;
+    $('#angVal').textContent=$('#ang').value;$('#prev').style.background=css.replace('background: ','').replace(';','');
+    $('#out').textContent=css;};
+  $$('#toolBox input').forEach(i=>i.addEventListener('input',run));run();
+  $('#cp').addEventListener('click',()=>copyText($('#out').textContent));
+};
+
+/* ---------- image ---------- */
+function fileDrop(onFile,accept='image/*'){
+  box.innerHTML=`<div class="drop" id="drop" tabindex="0">Drop an image here, or click to choose<br><small>Processed locally — never uploaded</small></div>
+  <input type="file" id="file" accept="${accept}" hidden><div id="stage"></div>`;
+  const drop=$('#drop'),file=$('#file');
+  drop.addEventListener('click',()=>file.click());
+  drop.addEventListener('dragover',e=>{e.preventDefault();drop.classList.add('over');});
+  drop.addEventListener('dragleave',()=>drop.classList.remove('over'));
+  drop.addEventListener('drop',e=>{e.preventDefault();drop.classList.remove('over');if(e.dataTransfer.files[0])onFile(e.dataTransfer.files[0]);});
+  file.addEventListener('change',()=>file.files[0]&&onFile(file.files[0]));
+}
+const fmtBytes=n=>n<1024?n+' B':n<1048576?(n/1024).toFixed(1)+' KB':(n/1048576).toFixed(2)+' MB';
+IMPL['image-compressor']=()=>{
+  fileDrop(async file=>{
+    const bmp=await createImageBitmap(file);
+    $('#stage').innerHTML=`
+    <div class="stats"><div class="stat"><b>${bmp.width}×${bmp.height}</b><span>Original px</span></div>
+    <div class="stat"><b>${fmtBytes(file.size)}</b><span>Original size</span></div>
+    <div class="stat"><b id="newSize">—</b><span>New size</span></div>
+    <div class="stat"><b id="saved">—</b><span>Saved</span></div></div>
+    <div class="row"><div><label class="lbl">Max width (px)</label><input type="number" id="mw" value="${bmp.width}" min="16"></div>
+    <div><label class="lbl">Quality: <span id="qVal">80</span>%</label><input type="range" id="q" min="10" max="100" value="80"></div>
+    <div class="narrow"><label class="lbl">Format</label><select id="fmt"><option value="image/jpeg">JPEG</option><option value="image/webp">WebP</option><option value="image/png">PNG</option></select></div></div>
+    <img class="preview-img" id="prev" alt="Compressed preview">
+    <div class="btns"><button class="btn primary" id="dl">Download compressed</button></div>`;
+    let blob=null;
+    const render=()=>{
+      const mw=Math.max(16,+$('#mw').value||bmp.width),scale=Math.min(1,mw/bmp.width);
+      const c=document.createElement('canvas');c.width=Math.round(bmp.width*scale);c.height=Math.round(bmp.height*scale);
+      const ctx=c.getContext('2d');
+      if($('#fmt').value==='image/jpeg'){ctx.fillStyle='#fff';ctx.fillRect(0,0,c.width,c.height);}
+      ctx.drawImage(bmp,0,0,c.width,c.height);
+      c.toBlob(b=>{blob=b;$('#prev').src=URL.createObjectURL(b);
+        $('#newSize').textContent=fmtBytes(b.size);
+        $('#saved').textContent=Math.max(0,Math.round((1-b.size/file.size)*100))+'%';
+      },$('#fmt').value,+$('#q').value/100);
+    };
+    ['mw','q','fmt'].forEach(id=>$('#'+id).addEventListener('input',()=>{$('#qVal').textContent=$('#q').value;render();}));
+    $('#dl').addEventListener('click',()=>{if(blob)download(file.name.replace(/\.\w+$/,'')+'-wand.'+$('#fmt').value.split('/')[1].replace('jpeg','jpg'),blob);});
+    render();
+  });
+};
+IMPL['image-to-base64']=()=>{
+  fileDrop(file=>{
+    const reader=new FileReader();
+    reader.onload=()=>{
+      const uri=reader.result;
+      $('#stage').innerHTML=`<img class="preview-img" src="${uri}" alt="Preview">
+      <div class="stats"><div class="stat"><b>${fmtBytes(file.size)}</b><span>File size</span></div>
+      <div class="stat"><b>${uri.length.toLocaleString()}</b><span>URI characters</span></div></div>
+      <label class="lbl">Data URI</label><textarea id="uri" readonly>${esc(uri)}</textarea>
+      <div class="btns"><button class="btn primary" id="cp">Copy data URI</button>
+      <button class="btn" id="cpHtml">Copy &lt;img&gt; tag</button>
+      <button class="btn" id="cpCss">Copy CSS background</button></div>`;
+      $('#cp').addEventListener('click',()=>copyText(uri));
+      $('#cpHtml').addEventListener('click',()=>copyText(`<img src="${uri}" alt="">`));
+      $('#cpCss').addEventListener('click',()=>copyText(`background-image: url("${uri}");`));
+    };
+    reader.readAsDataURL(file);
+  });
+};
+IMPL['favicon-generator']=()=>{
+  box.innerHTML=`<div class="row"><div class="narrow"><label class="lbl">Letter / emoji</label><input type="text" id="glyph" value="✦" maxlength="4"></div>
+  <div class="narrow"><label class="lbl">Background</label><input type="color" id="bg" value="#14101f"></div>
+  <div class="narrow"><label class="lbl">Foreground</label><input type="color" id="fg" value="#f5c542"></div>
+  <div><label class="lbl">Corner radius</label><input type="range" id="rad" min="0" max="50" value="22"></div></div>
+  <div style="text-align:center;margin:18px 0"><canvas id="cv" width="192" height="192" style="border-radius:12px;border:1px solid var(--line)"></canvas></div>
+  <div class="btns" style="justify-content:center" id="dls"></div>
+  <p style="color:var(--muted);text-align:center">Add to your site: <code>&lt;link rel="icon" href="/favicon-32.png"&gt;</code></p>`;
+  const draw=size=>{
+    const c=document.createElement('canvas');c.width=c.height=size;const x=c.getContext('2d');
+    const r=size*+$('#rad').value/100;
+    x.fillStyle=$('#bg').value;x.beginPath();x.roundRect(0,0,size,size,r);x.fill();
+    x.fillStyle=$('#fg').value;x.font=`700 ${size*0.58}px system-ui,sans-serif`;
+    x.textAlign='center';x.textBaseline='middle';
+    x.fillText($('#glyph').value||'✦',size/2,size/2+size*0.03);
+    return c;
+  };
+  const render=()=>{const main=$('#cv');main.getContext('2d').drawImage(draw(192),0,0);};
+  $$('#toolBox input').forEach(i=>i.addEventListener('input',render));render();
+  $('#dls').innerHTML=[512,192,180,32,16].map(s=>`<button class="btn" data-s="${s}">PNG ${s}×${s}</button>`).join('');
+  $$('#dls button').forEach(b=>b.addEventListener('click',()=>draw(+b.dataset.s).toBlob(bl=>download(`favicon-${b.dataset.s}.png`,bl),'image/png')));
+};
+
+/* ---------- calculators ---------- */
+const UNITS={
+ 'Length':{m:1,km:1000,cm:.01,mm:.001,'in':.0254,ft:.3048,yd:.9144,mi:1609.344,'尺 (chi)':.30303,'寸 (cun)':.030303},
+ 'Weight':{kg:1,g:.001,mg:1e-6,lb:.453592,oz:.0283495,'斤 (catty)':.604789,'兩 (tael)':.037799,'噸 tonne':1000},
+ 'Area':{'m²':1,'km²':1e6,'cm²':1e-4,'ft²':.092903,'呎² sq ft':.092903,acre:4046.86,hectare:10000},
+ 'Volume':{L:1,mL:.001,'m³':1000,'US gal':3.78541,'UK gal':4.54609,cup:.236588,'fl oz':.0295735},
+ 'Speed':{'km/h':1,'m/s':3.6,mph:1.60934,knot:1.852},
+ 'Data':{B:1,KB:1024,MB:1024**2,GB:1024**3,TB:1024**4,bit:.125},
+ 'Time':{s:1,min:60,h:3600,day:86400,week:604800},
+};
+IMPL['unit-converter']=()=>{
+  box.innerHTML=`<div class="row"><div class="narrow"><label class="lbl">Category</label><select id="cat">${[...Object.keys(UNITS),'Temperature'].map(c=>`<option>${c}</option>`).join('')}</select></div>
+  <div><label class="lbl">Value</label><input type="number" id="val" value="1" step="any"></div>
+  <div><label class="lbl">From</label><select id="from"></select></div>
+  <div><label class="lbl">To</label><select id="to"></select></div></div>
+  <div class="btns"><button class="btn" id="swap">⇄ Swap</button></div>
+  <div class="out" id="out" style="font-size:19px;text-align:center"></div>`;
+  const fill=()=>{const cat=$('#cat').value;
+    const units=cat==='Temperature'?['°C','°F','K']:Object.keys(UNITS[cat]);
+    $('#from').innerHTML=units.map(u=>`<option>${u}</option>`).join('');
+    $('#to').innerHTML=units.map((u,i)=>`<option ${i===1?'selected':''}>${u}</option>`).join('');
+    run();};
+  const run=()=>{const cat=$('#cat').value,v=parseFloat($('#val').value),f=$('#from').value,t=$('#to').value;
+    if(isNaN(v)){$('#out').textContent='';return;}
+    let res;
+    if(cat==='Temperature'){
+      const c=f==='°C'?v:f==='°F'?(v-32)*5/9:v-273.15;
+      res=t==='°C'?c:t==='°F'?c*9/5+32:c+273.15;
+    }else res=v*UNITS[cat][f]/UNITS[cat][t];
+    const fmt=n=>Math.abs(n)>=1e12||(Math.abs(n)<1e-6&&n!==0)?n.toExponential(6):parseFloat(n.toPrecision(10)).toLocaleString(undefined,{maximumFractionDigits:8});
+    $('#out').textContent=`${fmt(v)} ${f} = ${fmt(res)} ${t}`;};
+  $('#cat').addEventListener('change',fill);
+  ['val','from','to'].forEach(id=>$('#'+id).addEventListener('input',run));
+  $('#swap').addEventListener('click',()=>{[$('#from').value,$('#to').value]=[$('#to').value,$('#from').value];run();});
+  fill();
+};
+IMPL['percentage-calculator']=()=>{
+  box.innerHTML=`
+  <label class="lbl">What is X% of Y?</label>
+  <div class="row"><div><input type="number" id="a1" value="15" step="any"></div><div><input type="number" id="a2" value="200" step="any"></div>
+  <div class="out" id="r1" style="text-align:center"></div></div>
+  <label class="lbl" style="margin-top:20px">X is what percent of Y?</label>
+  <div class="row"><div><input type="number" id="b1" value="30" step="any"></div><div><input type="number" id="b2" value="200" step="any"></div>
+  <div class="out" id="r2" style="text-align:center"></div></div>
+  <label class="lbl" style="margin-top:20px">Percentage change from X to Y</label>
+  <div class="row"><div><input type="number" id="c1" value="80" step="any"></div><div><input type="number" id="c2" value="100" step="any"></div>
+  <div class="out" id="r3" style="text-align:center"></div></div>
+  <label class="lbl" style="margin-top:20px">Discount: price Y with X% off</label>
+  <div class="row"><div><input type="number" id="d1" value="20" step="any"></div><div><input type="number" id="d2" value="500" step="any"></div>
+  <div class="out" id="r4" style="text-align:center"></div></div>`;
+  const v=id=>parseFloat($('#'+id).value);
+  const run=()=>{
+    $('#r1').textContent=isNaN(v('a1')*v('a2'))?'—':(v('a1')/100*v('a2')).toLocaleString(undefined,{maximumFractionDigits:6});
+    $('#r2').textContent=v('b2')?(v('b1')/v('b2')*100).toFixed(4).replace(/\.?0+$/,'')+'%':'—';
+    if(v('c1')){const ch=(v('c2')-v('c1'))/Math.abs(v('c1'))*100;$('#r3').textContent=(ch>=0?'+':'')+ch.toFixed(4).replace(/\.?0+$/,'')+'%';}
+    $('#r4').textContent=isNaN(v('d1')*v('d2'))?'—':'Pay '+(v('d2')*(1-v('d1')/100)).toLocaleString(undefined,{maximumFractionDigits:2})+' (save '+(v('d2')*v('d1')/100).toLocaleString(undefined,{maximumFractionDigits:2})+')';
+  };
+  $$('#toolBox input').forEach(i=>i.addEventListener('input',run));run();
+};
+IMPL['bmi-calculator']=()=>{
+  box.innerHTML=`<div class="row"><div><label class="lbl">Height (cm)</label><input type="number" id="h" value="170" min="50" max="260"></div>
+  <div><label class="lbl">Weight (kg)</label><input type="number" id="w" value="65" min="20" max="400" step="0.1"></div></div>
+  <div class="stats" id="stats"></div><p id="note" style="color:var(--muted)"></p>`;
+  const run=()=>{const h=+$('#h').value/100,w=+$('#w').value;if(!h||!w)return;
+    const bmi=w/(h*h);
+    const cat=bmi<18.5?'Underweight':bmi<24?'Healthy range':bmi<28?'Overweight':'Obese';
+    $('#stats').innerHTML=`<div class="stat"><b>${bmi.toFixed(1)}</b><span>BMI</span></div>
+    <div class="stat"><b>${cat}</b><span>Category (HK)</span></div>
+    <div class="stat"><b>${(18.5*h*h).toFixed(1)}–${(24*h*h).toFixed(1)} kg</b><span>Healthy weight</span></div>`;
+    $('#note').textContent='Hong Kong / Asian cut-offs: underweight < 18.5, healthy 18.5–23.9, overweight 24–27.9, obese ≥ 28. BMI is a screening measure, not a diagnosis.';};
+  ['h','w'].forEach(id=>$('#'+id).addEventListener('input',run));run();
+};
+IMPL['age-calculator']=()=>{
+  box.innerHTML=`<div class="row"><div><label class="lbl">Date of birth</label><input type="date" id="dob" value="1990-06-15"></div>
+  <div><label class="lbl">Age at date</label><input type="date" id="at"></div></div>
+  <div class="stats" id="stats" style="margin-top:18px"></div><div class="out" id="out"></div>`;
+  $('#at').value=new Date().toISOString().slice(0,10);
+  const run=()=>{const dob=new Date($('#dob').value+'T00:00'),at=new Date($('#at').value+'T00:00');
+    if(isNaN(dob)||isNaN(at)||at<dob){$('#out').textContent='Pick a birth date before the target date.';$('#stats').innerHTML='';return;}
+    let y=at.getFullYear()-dob.getFullYear(),m=at.getMonth()-dob.getMonth(),d=at.getDate()-dob.getDate();
+    if(d<0){m--;d+=new Date(at.getFullYear(),at.getMonth(),0).getDate();}
+    if(m<0){y--;m+=12;}
+    const days=Math.floor((at-dob)/86400000);
+    let next=new Date(at.getFullYear(),dob.getMonth(),dob.getDate());
+    if(next<=at)next=new Date(at.getFullYear()+1,dob.getMonth(),dob.getDate());
+    const toNext=Math.ceil((next-at)/86400000);
+    $('#stats').innerHTML=`<div class="stat"><b>${y}</b><span>Years</span></div><div class="stat"><b>${m}</b><span>Months</span></div>
+    <div class="stat"><b>${d}</b><span>Days</span></div><div class="stat"><b>${days.toLocaleString()}</b><span>Total days</span></div>`;
+    $('#out').textContent=`Exact age: ${y} years, ${m} months, ${d} days.\nBorn on a ${dob.toLocaleDateString(undefined,{weekday:'long'})}. Next birthday in ${toNext} day${toNext===1?'':'s'} (${next.toLocaleDateString()}).`;};
+  ['dob','at'].forEach(id=>$('#'+id).addEventListener('input',run));run();
+};
+IMPL['date-difference']=()=>{
+  box.innerHTML=`<div class="row"><div><label class="lbl">Start date</label><input type="date" id="a"></div>
+  <div><label class="lbl">End date</label><input type="date" id="b"></div></div>
+  <div class="checks"><label><input type="checkbox" id="incl"> Include end date</label></div>
+  <div class="stats" id="stats"></div>`;
+  const today=new Date();$('#a').value=today.toISOString().slice(0,10);
+  $('#b').value=new Date(today.getTime()+30*86400000).toISOString().slice(0,10);
+  const run=()=>{const a=new Date($('#a').value+'T00:00'),b=new Date($('#b').value+'T00:00');
+    if(isNaN(a)||isNaN(b))return;
+    let days=Math.round((b-a)/86400000);if($('#incl').checked)days+=days>=0?1:-1;
+    let weekdays=0;const step=b>=a?1:-1;const cur=new Date(a);
+    const total=Math.abs(Math.round((b-a)/86400000));
+    for(let i=0;i<total;i++){cur.setDate(cur.getDate()+step);const wd=cur.getDay();if(wd&&wd!==6)weekdays++;}
+    $('#stats').innerHTML=`<div class="stat"><b>${days.toLocaleString()}</b><span>Days</span></div>
+    <div class="stat"><b>${(days/7).toFixed(1)}</b><span>Weeks</span></div>
+    <div class="stat"><b>${weekdays.toLocaleString()}</b><span>Weekdays between</span></div>
+    <div class="stat"><b>${(days*24).toLocaleString()}</b><span>Hours</span></div>`;};
+  ['a','b','incl'].forEach(id=>$('#'+id).addEventListener('input',run));run();
+};
+IMPL['aspect-ratio']=()=>{
+  box.innerHTML=`<div class="row"><div><label class="lbl">Original width</label><input type="number" id="ow" value="1920"></div>
+  <div><label class="lbl">Original height</label><input type="number" id="oh" value="1080"></div>
+  <div><label class="lbl">New width</label><input type="number" id="nw" value="1280"></div>
+  <div><label class="lbl">New height</label><input type="number" id="nh"></div></div>
+  <div class="out" id="out" style="margin-top:16px;text-align:center;font-size:18px"></div>`;
+  const gcd=(a,b)=>b?gcd(b,a%b):a;
+  const run=fromWidth=>{const ow=+$('#ow').value,oh=+$('#oh').value;if(!ow||!oh)return;
+    if(fromWidth)$('#nh').value=Math.round(+$('#nw').value*oh/ow);
+    else $('#nw').value=Math.round(+$('#nh').value*ow/oh);
+    const g=gcd(Math.round(ow),Math.round(oh));
+    $('#out').textContent=`Ratio ${ow/g}:${oh/g} (${(ow/oh).toFixed(4)}:1) → ${$('#nw').value} × ${$('#nh').value}`;};
+  ['ow','oh','nw'].forEach(id=>$('#'+id).addEventListener('input',()=>run(true)));
+  $('#nh').addEventListener('input',()=>run(false));run(true);
+};
+
+/* ---------- Hong Kong ---------- */
+function hkidCheck(body){
+  let s=body.toUpperCase().replace(/[^A-Z0-9]/g,'');
+  if(s.length===7)s=' '+s;
+  if(s.length!==8||!/^[ A-Z][A-Z]\d{6}$/.test(s))return null;
+  let sum=0;
+  for(let i=0;i<8;i++){const c=s[i];const v=c===' '?36:/[A-Z]/.test(c)?c.charCodeAt(0)-55:+c;sum+=v*(9-i);}
+  const r=(11-(sum%11))%11;
+  return r===10?'A':String(r);
+}
+IMPL['hkid-checker']=()=>{
+  box.innerHTML=`<label class="lbl">HKID number 身份證號碼</label>
+  <input type="text" id="in" placeholder="e.g. A123456(3) or AB123456" style="font-size:19px;text-transform:uppercase" autocomplete="off">
+  <div class="out" id="out" style="margin-top:16px;font-size:17px"></div>
+  <p style="color:var(--muted)">Checked locally in your browser — the number is never sent anywhere. This verifies the check digit maths only; it cannot confirm whether a card is genuine or issued.</p>`;
+  const run=()=>{const raw=$('#in').value.trim().toUpperCase();const out=$('#out');
+    if(!raw){out.textContent='Type an HKID to validate its check digit.';return;}
+    const m=raw.match(/^([A-Z]{1,2}\d{6})\(?([0-9A])\)?$/);
+    if(m){const expect=hkidCheck(m[1]);
+      out.innerHTML=expect===m[2]?`<span class="ok">✓ Valid check digit</span> — ${esc(m[1])}(${esc(m[2])}) passes the checksum.`
+        :`<span style="color:var(--red);font-weight:700">✗ Invalid</span> — for ${esc(m[1])} the check digit should be (${expect}), not (${esc(m[2])}).`;
+      return;}
+    const body=raw.match(/^([A-Z]{1,2}\d{6})$/);
+    if(body){out.innerHTML=`Check digit for ${esc(body[1])} is <strong>(${hkidCheck(body[1])})</strong>.`;return;}
+    out.textContent='Format: 1–2 letters + 6 digits, optionally with the check digit in brackets.';};
+  $('#in').addEventListener('input',run);run();
+};
+IMPL['chinese-amount']=()=>{
+  box.innerHTML=`<label class="lbl">Amount 金額 (HKD)</label>
+  <input type="number" id="amt" value="12345.67" min="0" step="0.01" style="font-size:20px">
+  <div class="out" id="out" style="margin-top:16px;font-size:22px;text-align:center;font-family:inherit"></div>
+  <div class="btns" style="justify-content:center"><button class="btn primary" id="cp">Copy 大寫</button></div>`;
+  const D='零壹貳參肆伍陸柒捌玖';
+  const convert=n=>{
+    if(n===0)return '零';
+    const units=['','拾','佰','仟'],big=['','萬','億','兆'];
+    const digits=String(n).split('').map(Number);
+    let s='',zeroPending=false;
+    digits.forEach((d,idx)=>{
+      const pos=digits.length-1-idx,unit=units[pos%4],bigUnit=pos%4===0?big[pos/4]:'';
+      if(d===0){zeroPending=true;const groupHas=digits.slice(Math.max(0,idx-3),idx+1).some(x=>x!==0);if(bigUnit&&groupHas&&s&&!s.endsWith(bigUnit))s+=bigUnit;return;}
+      if(zeroPending&&s)s+='零';
+      zeroPending=false;
+      s+=D[d]+unit+bigUnit;
+    });
+    return s;
+  };
+  const run=()=>{const v=parseFloat($('#amt').value);
+    if(isNaN(v)||v<0){$('#out').textContent='Enter a non-negative amount.';return;}
+    const int=Math.floor(v),cents=Math.round((v-int)*100);
+    const jiao=Math.floor(cents/10),fen=cents%10;
+    let s='港幣'+convert(int)+'圓';
+    if(jiao||fen){if(jiao)s+=D[jiao]+'角';if(fen)s+=(jiao?'':'零')+D[fen]+'分';}
+    else s+='正';
+    $('#out').textContent=s;};
+  $('#amt').addEventListener('input',run);run();
+  $('#cp').addEventListener('click',()=>copyText($('#out').textContent));
+};
+IMPL['lunar-calendar']=()=>{
+  box.innerHTML=`<div class="row"><div><label class="lbl">Gregorian date 公曆日期</label><input type="date" id="d"></div></div>
+  <div class="out" id="out" style="margin-top:16px;font-size:19px;text-align:center;font-family:inherit"></div>`;
+  $('#d').value=new Date().toISOString().slice(0,10);
+  const Z='鼠牛虎兔龍蛇馬羊猴雞狗豬';
+  const run=()=>{const v=$('#d').value;if(!v)return;
+    const date=new Date(v+'T12:00:00');
+    const lunar=new Intl.DateTimeFormat('zh-Hant-u-ca-chinese',{dateStyle:'full'}).format(date);
+    const yearPart=new Intl.DateTimeFormat('zh-Hant-u-ca-chinese',{year:'numeric'}).format(date);
+    const zodiac=[...Z].find(z=>yearPart.includes(z))||'';
+    $('#out').textContent=`${date.toLocaleDateString('zh-HK',{dateStyle:'full'})}\n農曆：${lunar}${zodiac?`（${zodiac}年）`:''}`;};
+  $('#d').addEventListener('input',run);run();
+};
+
+/* ---------- life ---------- */
+IMPL['pomodoro-timer']=()=>{
+  box.innerHTML=`<div class="big-num" id="clock">25:00</div>
+  <p id="phase" style="text-align:center;color:var(--muted);margin:0">Focus session · completed: <span id="done">0</span></p>
+  <div class="btns" style="justify-content:center">
+  <button class="btn primary" id="toggle">Start</button>
+  <button class="btn" data-min="25">Focus 25</button>
+  <button class="btn" data-min="5">Break 5</button>
+  <button class="btn" data-min="15">Long break 15</button>
+  <button class="btn" id="reset">Reset</button></div>`;
+  let total=25*60,left=total,timer=null,done=0,focus=true;
+  const paint=()=>{$('#clock').textContent=String(Math.floor(left/60)).padStart(2,'0')+':'+String(left%60).padStart(2,'0');
+    document.title=`${$('#clock').textContent} · Pomodoro | WandTools`;};
+  const chime=()=>{try{const ctx=new AudioContext();[880,1174,1568].forEach((f,i)=>{
+    const o=ctx.createOscillator(),g=ctx.createGain();o.frequency.value=f;o.connect(g);g.connect(ctx.destination);
+    g.gain.setValueAtTime(.18,ctx.currentTime+i*.22);g.gain.exponentialRampToValueAtTime(.001,ctx.currentTime+i*.22+.5);
+    o.start(ctx.currentTime+i*.22);o.stop(ctx.currentTime+i*.22+.55);});}catch{}};
+  const stop=()=>{clearInterval(timer);timer=null;$('#toggle').textContent='Start';};
+  const setPhase=(min,isFocus,label)=>{stop();total=left=min*60;focus=isFocus;
+    $('#phase').innerHTML=`${label} · completed: <span id="done">${done}</span>`;paint();};
+  $('#toggle').addEventListener('click',()=>{
+    if(timer){stop();return;}
+    $('#toggle').textContent='Pause';
+    let end=Date.now()+left*1000;
+    timer=setInterval(()=>{left=Math.max(0,Math.round((end-Date.now())/1000));paint();
+      if(left<=0){chime();if(focus){done++;setPhase(5,false,'Break time');}else setPhase(25,true,'Focus session');toast('Time up ⏰');}
+    },250);
+  });
+  $$('[data-min]').forEach(b=>b.addEventListener('click',()=>setPhase(+b.dataset.min,+b.dataset.min===25,+b.dataset.min===25?'Focus session':'Break time')));
+  $('#reset').addEventListener('click',()=>setPhase(focus?25:5,focus,focus?'Focus session':'Break time'));
+  paint();
+};
+IMPL['random-picker']=()=>{
+  box.innerHTML=`<label class="lbl">Names / options — one per line</label>
+  <textarea id="in">Alice
+Bob
+Carol
+David
+Emma
+Frank</textarea>
+  <div class="row" style="margin-top:12px"><div class="narrow"><label class="lbl">Pick winners</label><input type="number" id="k" value="1" min="1"></div>
+  <div class="narrow"><label class="lbl">Or split into teams</label><input type="number" id="teams" value="2" min="2"></div></div>
+  <div class="btns"><button class="btn primary" id="pick">🎲 Pick</button><button class="btn" id="split">Split into teams</button></div>
+  <div class="out" id="out" style="font-family:inherit;font-size:17px"></div>`;
+  const shuffled=()=>{const l=$('#in').value.split('\n').map(s=>s.trim()).filter(Boolean);
+    for(let i=l.length-1;i>0;i--){const j=crypto.getRandomValues(new Uint32Array(1))[0]%(i+1);[l[i],l[j]]=[l[j],l[i]];}
+    return l;};
+  $('#pick').addEventListener('click',()=>{const l=shuffled();if(!l.length)return;
+    const k=Math.min(l.length,Math.max(1,+$('#k').value||1));
+    $('#out').innerHTML='🏆 '+l.slice(0,k).map(esc).join('<br>🏆 ');});
+  $('#split').addEventListener('click',()=>{const l=shuffled();const t=Math.max(2,+$('#teams').value||2);
+    const teams=Array.from({length:t},()=>[]);l.forEach((name,i)=>teams[i%t].push(name));
+    $('#out').innerHTML=teams.map((team,i)=>`<strong>Team ${i+1}:</strong> ${team.map(esc).join(', ')}`).join('<br>');});
+};
+IMPL['metronome']=()=>{
+  box.innerHTML=`<div class="big-num"><span id="bpmVal">100</span><small style="font-size:20px;color:var(--muted)"> BPM</small></div>
+  <input type="range" id="bpm" min="30" max="240" value="100">
+  <div class="row" style="margin-top:10px"><div class="narrow"><label class="lbl">Beats per bar</label>
+  <select id="beats"><option>2</option><option>3</option><option selected>4</option><option>6</option></select></div>
+  <div style="align-self:end"><div class="btns" style="margin:0">
+  <button class="btn primary" id="toggle">Start</button><button class="btn" id="tap">Tap tempo</button></div></div></div>
+  <div id="dots" style="text-align:center;font-size:30px;letter-spacing:12px;margin-top:14px;color:var(--line)"></div>`;
+  let ctx=null,timer=null,beat=0,taps=[];
+  const paintDots=()=>{const n=+$('#beats').value;
+    $('#dots').innerHTML=Array.from({length:n},(_,i)=>`<span style="color:${timer&&i===beat?'var(--accent)':'var(--line)'}">●</span>`).join('');};
+  const click=accent=>{const o=ctx.createOscillator(),g=ctx.createGain();
+    o.frequency.value=accent?1568:1046;o.connect(g);g.connect(ctx.destination);
+    g.gain.setValueAtTime(accent?.3:.18,ctx.currentTime);
+    g.gain.exponentialRampToValueAtTime(.001,ctx.currentTime+.07);
+    o.start();o.stop(ctx.currentTime+.08);};
+  const restart=()=>{if(!timer)return;clearInterval(timer);
+    timer=setInterval(()=>{beat=(beat+1)%+$('#beats').value;click(beat===0);paintDots();},60000/+$('#bpm').value);};
+  $('#toggle').addEventListener('click',()=>{
+    if(timer){clearInterval(timer);timer=null;$('#toggle').textContent='Start';paintDots();return;}
+    ctx=ctx||new AudioContext();beat=0;click(true);paintDots();
+    timer=setInterval(()=>{beat=(beat+1)%+$('#beats').value;click(beat===0);paintDots();},60000/+$('#bpm').value);
+    $('#toggle').textContent='Stop';
+  });
+  $('#bpm').addEventListener('input',e=>{$('#bpmVal').textContent=e.target.value;restart();});
+  $('#beats').addEventListener('change',()=>{beat=0;paintDots();});
+  $('#tap').addEventListener('click',()=>{const now=performance.now();
+    taps=taps.filter(t=>now-t<2500);taps.push(now);
+    if(taps.length>1){const avg=(taps[taps.length-1]-taps[0])/(taps.length-1);
+      const bpm=Math.round(Math.max(30,Math.min(240,60000/avg)));
+      $('#bpm').value=bpm;$('#bpmVal').textContent=bpm;restart();}});
+  paintDots();
+};
+
+/* ---------- dispatch ---------- */
+if(slug&&IMPL[slug]){try{IMPL[slug]();}catch(e){box.innerHTML='<p class="err">This tool failed to start: '+esc(e.message)+'</p>';}}
