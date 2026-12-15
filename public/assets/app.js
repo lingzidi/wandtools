@@ -44,6 +44,9 @@ async function exportStandaloneMicroApp(manifest){
   download(fname+'-offline.html',html,'text/html;charset=utf-8');
   toast('Exported standalone offline HTML ⬇');
 }
+function buildEmbedSnippet(hashParam){
+  return `<iframe src="${location.origin}/embed/${hashParam}" width="100%" height="460" style="border:1px solid #e3dff0;border-radius:14px" loading="lazy" title="WandTools Micro-App"></iframe>`;
+}
 
 /* ---------- command palette ---------- */
 (function(){
@@ -1790,6 +1793,7 @@ Apple </textarea>
     <button class="btn primary" id="pipeDownload" hidden>⬇ Download image</button>
     <button class="btn" id="pipeZip" hidden>📦 Download batch (.zip)</button>
     <button class="btn" id="pipeShare">🔗 Copy stateless link</button>
+    <button class="btn" id="pipeEmbed">&lt;/&gt; Embed</button>
     <button class="btn" id="pipeExportHtml">⬇ Export Standalone HTML</button>
     <button class="btn" id="pipeSave">★ Save recipe</button>
     <button class="btn" id="pipePublish">🚀 Publish to Community</button>
@@ -2049,6 +2053,17 @@ Apple </textarea>
     const url=location.origin+location.pathname+'#r='+encoded;
     copyText(url);
     if(url.length>2400)toast('Copied ✓ (Long URL — consider exporting Standalone HTML)');
+  });
+  $('#pipeEmbed').addEventListener('click',async()=>{
+    if(!chain.length){toast('Add at least one block first');return;}
+    const manifest={manifestVersion:1,name:'WandTools Custom Micro-App',author:'you',
+      description:'Embedded local-first pipeline from WandTools.',
+      inputType:mode,outputType:currentTailType(),blocks:chain,
+      ...(controls.length?{controls}:{}),
+      ...(mode==='text'?{sampleInput:$('#pipeIn').value}:{})};
+    const enc=await window.wand.manifest.encodeLink(manifest);
+    copyText(buildEmbedSnippet('#tool='+enc));
+    toast('Copied <iframe> embed snippet </>');
   });
   $('#pipeExportHtml').addEventListener('click',async()=>{
     if(!chain.length){toast('Add at least one block first');return;}
@@ -2504,7 +2519,33 @@ PAGES['community']=()=>{
   </div>
   <div id="hubRunner" hidden></div>
   <div class="grid" id="hubGrid"></div>
-  <section class="tool-box" id="pubSection" style="margin-top:34px">
+  <section class="tool-box" id="aiBuilder" style="margin-top:34px">
+    <h2 style="margin-top:0">✨ AI Micro-App Builder (Zero-Upload)</h2>
+    <p style="color:var(--muted)">Describe the tool you want. AI only generates a portable <strong>Manifest JSON</strong> — your real files and sensitive inputs still run 100% locally inside WandTools' null-origin sandbox.</p>
+    <label class="lbl" for="aiGoal">Describe your micro-app</label>
+    <textarea id="aiGoal" style="min-height:82px" placeholder="e.g. Filter CSV rows where column 2 > minPrice, extract unique emails, add a minPrice number control"></textarea>
+    <div class="btns">
+      <button type="button" class="btn primary" id="aiCopyPrompt">📋 Copy AI Prompt for ChatGPT / Claude / Gemini</button>
+    </div>
+    <details id="aiPromptPreview" style="margin-bottom:12px">
+      <summary style="cursor:pointer;color:var(--muted);font-weight:600">Preview generated AI prompt</summary>
+      <div class="out" id="aiPromptOut" style="margin-top:8px;font-size:12.5px"></div>
+    </details>
+    <details id="aiByok" style="margin:12px 0;background:var(--field);border:1px solid var(--line);border-radius:12px;padding:12px 14px">
+      <summary style="cursor:pointer;font-weight:700;color:var(--text)">⚡ Optional: Generate directly with your own API key (BYOK — stays in your browser)</summary>
+      <div class="row" style="margin-top:12px">
+        <div class="narrow"><label class="lbl">Provider</label><select id="aiProv"><option value="gemini">Gemini 2.5 Flash (generativelanguage.googleapis.com)</option><option value="openai">OpenAI gpt-4o-mini (api.openai.com)</option></select></div>
+        <div><label class="lbl">API Key</label><input type="password" id="aiKey" placeholder="Paste Gemini or OpenAI API key" autocomplete="off"></div>
+      </div>
+      <div class="checks"><label><input type="checkbox" id="aiRemember"> Remember API key in localStorage on this device</label></div>
+      <div class="btns"><button type="button" class="btn primary" id="aiGenBtn">✨ Generate directly</button></div>
+    </details>
+    <label class="lbl" for="aiJsonIn">Paste Manifest JSON from AI (or edit below)</label>
+    <textarea id="aiJsonIn" class="code-editor" spellcheck="false" placeholder='{"manifestVersion":1,"name":"...","inputType":"text","outputType":"text","blocks":[...]}'></textarea>
+    <div class="btns"><button type="button" class="btn primary" id="aiLoadBtn">▶ Load &amp; Run Manifest</button></div>
+    <p class="err" id="aiErr"></p>
+  </section>
+  <section class="tool-box" id="pubSection" style="margin-top:24px">
     <h2 style="margin-top:0">Publish a Micro-App (Stateless Link)</h2>
     <p style="color:var(--muted)">Build a pipeline in the <a href="/tools/pipeline-builder/">Pipeline Builder</a>, click <strong>Save recipe</strong> or <strong>Publish to Community</strong>, and generate a portable compressed link. No account needed — the full manifest travels inside the URL hash.</p>
     <div class="row">
@@ -2573,6 +2614,7 @@ PAGES['community']=()=>{
         <button type="button" class="btn" id="runnerFork">🍴 Fork in Workbench</button>
         <button type="button" class="btn" id="runnerExport">⬇ Export Standalone HTML</button>
         <button type="button" class="btn" id="runnerShare">🔗 Copy stateless link</button>
+        <button type="button" class="btn" id="runnerEmbed">&lt;/&gt; Embed</button>
       </div>
       <details style="margin-top:8px"><summary style="cursor:pointer;color:var(--muted);font-weight:600">Inspect Manifest &amp; Source</summary>
         <div class="out" style="margin-top:8px;font-size:13px">${esc(JSON.stringify(tool,null,2))}</div>
@@ -2608,6 +2650,11 @@ PAGES['community']=()=>{
     $('#runnerFork').addEventListener('click',async()=>{location.href=await forkLink(tool);});
     $('#runnerExport').addEventListener('click',async()=>{try{await exportStandaloneMicroApp(tool);}catch(e){toast('Export failed: '+e.message);}});
     $('#runnerShare').addEventListener('click',async()=>copyText(location.origin+'/community/#tool='+await window.wand.manifest.encodeLink(tool)));
+    $('#runnerEmbed').addEventListener('click',async()=>{
+      const enc=await window.wand.manifest.encodeLink(tool);
+      copyText(buildEmbedSnippet('#tool='+enc));
+      toast('Copied <iframe> embed snippet </>');
+    });
     exec();
     panel.scrollIntoView({behavior:'smooth',block:'start'});
   }
@@ -2652,6 +2699,91 @@ PAGES['community']=()=>{
   $$('#hubChips .chip').forEach(ch=>ch.addEventListener('click',()=>{
     $$('#hubChips .chip').forEach(x=>x.classList.remove('on'));ch.classList.add('on');filter=ch.dataset.filter;render($('#hubSearch').value);
   }));
+
+  // AI Micro-App Builder (Prompt mode + optional BYOK direct generation)
+  const buildAiPrompt=goal=>{
+    const blockIds=Object.keys(window.wand.blocks.text).join(', ');
+    return `You are a WandTools Micro-App Architect. Return ONLY raw valid JSON (no markdown fences, no prose) matching Manifest v1:
+{
+  "manifestVersion": 1,
+  "name": "Short Title",
+  "author": "ai-architect",
+  "description": "One-sentence summary",
+  "tags": ["dev", "text"],
+  "inputType": "text",
+  "outputType": "text",
+  "sampleInput": "realistic multi-line sample input",
+  "controls": [
+    {"key": "minVal", "label": "Minimum value", "type": "number", "default": 10}
+  ],
+  "blocks": [{"id": "trim"}],
+  "code": "// optional async JS body receiving (input, params, wand); omit blocks if using code, or use blocks only"
+}
+Rules:
+- Allowed control types in controls[]: "text", "number", "range" (with min/max), "select" (with options[]), "toggle".
+- Valid official text block IDs for blocks[]: ${blockIds}.
+- Inside "code" (sandboxed, no fetch/network), you have: input (string), params (object matching control keys), and await wand.run(blockId, text, param).
+- Prefer official blocks[] when sufficient; use "code" + "controls" when custom logic or UI sliders/toggles are needed.
+
+User request:
+${goal||'Clean and deduplicate a list of items, adding a toggle to sort A-Z vs Z-A.'}`;
+  };
+  const savedAiKey=store.get('ai_byok',null);
+  if(savedAiKey){$('#aiProv').value=savedAiKey.prov||'gemini';$('#aiKey').value=savedAiKey.key||'';$('#aiRemember').checked=true;}
+  $('#aiCopyPrompt').addEventListener('click',()=>{
+    const p=buildAiPrompt($('#aiGoal').value.trim());
+    $('#aiPromptOut').textContent=p;
+    $('#aiPromptPreview').open=true;
+    copyText(p);
+    toast('AI prompt copied — paste into ChatGPT / Claude / Gemini');
+  });
+  $('#aiLoadBtn').addEventListener('click',()=>{
+    $('#aiErr').textContent='';
+    try{
+      const raw=$('#aiJsonIn').value.trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'');
+      if(!raw)throw new Error('Paste the Manifest JSON generated by your AI first.');
+      const m=JSON.parse(raw);
+      const errs=window.wand.manifest.validate(m);
+      if(errs.length)throw new Error('Invalid manifest: '+errs.join('; '));
+      all=[m,...all];
+      render($('#hubSearch').value);
+      openRunner(m,{requireApproval:window.wand.manifest.hasCustomCode(m)});
+      toast('Loaded AI Micro-App ✓');
+    }catch(e){$('#aiErr').textContent=e.message;}
+  });
+  $('#aiGenBtn').addEventListener('click',async()=>{
+    $('#aiErr').textContent='';
+    const prov=$('#aiProv').value,key=$('#aiKey').value.trim(),goal=$('#aiGoal').value.trim();
+    if(!goal){$('#aiErr').textContent='Describe the micro-app you want first.';return;}
+    if(!key){$('#aiErr').textContent='Paste your Gemini or OpenAI API key first (or use Copy AI Prompt for free).';return;}
+    if($('#aiRemember').checked)store.set('ai_byok',{prov,key});else store.set('ai_byok',null);
+    const btn=$('#aiGenBtn'),oldTxt=btn.textContent;btn.disabled=true;btn.textContent='Generating…';
+    try{
+      const prompt=buildAiPrompt(goal);
+      let text='';
+      if(prov==='gemini'){
+        const res=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(key)}`,{
+          method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({contents:[{parts:[{text:prompt}]}],generationConfig:{responseMimeType:'application/json'}})
+        });
+        const data=await res.json();
+        if(!res.ok)throw new Error(data.error?.message||'Gemini API error '+res.status);
+        text=data.candidates?.[0]?.content?.parts?.[0]?.text||'';
+      }else{
+        const res=await fetch('https://api.openai.com/v1/chat/completions',{
+          method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+key},
+          body:JSON.stringify({model:'gpt-4o-mini',response_format:{type:'json_object'},messages:[{role:'user',content:prompt}]})
+        });
+        const data=await res.json();
+        if(!res.ok)throw new Error(data.error?.message||'OpenAI API error '+res.status);
+        text=data.choices?.[0]?.message?.content||'';
+      }
+      if(!text)throw new Error('Model returned an empty response.');
+      $('#aiJsonIn').value=text.trim();
+      $('#aiLoadBtn').click();
+    }catch(e){$('#aiErr').textContent=e.message;}
+    finally{btn.disabled=false;btn.textContent=oldTxt;}
+  });
 
   $('#pubBtn').addEventListener('click',async()=>{
     const recs=store.get('recipes',[]),val=$('#pubRecipe').value;
@@ -2792,6 +2924,116 @@ const out = await wand.pipeline.run([{id:'json-minify'}, {id:'sha256'}], asJson)
       pOut.textContent='✓ ALLOWED RPC result:\n'+r;
     }catch(e){pOut.textContent='Error: '+e.message;}
   });
+};
+
+PAGES['embed']=async()=>{
+  const mount=$('#embedApp');if(!mount)return;
+  const tm=location.hash.match(/#tool=([\w.-]+)/);
+  const rm=location.hash.match(/#r=([\w.-]+)/);
+  let manifest=null,rawHash=tm?tm[1]:'';
+  try{
+    if(tm){manifest=await window.wand.manifest.decodeLink(tm[1]);}
+    else if(rm){
+      const r=await window.wand.manifest.decodeLink(rm[1]);
+      manifest={manifestVersion:1,name:'WandTools Pipeline',author:'community',
+        description:'Embedded local-first pipeline.',
+        inputType:r.mode==='image'?'image':'text',
+        outputType:r.outputType||(r.mode==='image'?'image':'text'),
+        blocks:r.chain||[],
+        ...(r.controls?.length?{controls:r.controls}:{}),
+        ...(r.sampleInput?{sampleInput:r.sampleInput}:{})};
+      rawHash=await window.wand.manifest.encodeLink(manifest);
+    }
+  }catch{}
+  const errs=manifest?window.wand.manifest.validate(manifest):['Provide a #tool=... or #r=... payload in the URL hash.'];
+  if(errs.length){
+    mount.innerHTML=`<div class="embed-card"><strong>Invalid or missing WandTools embed</strong><p class="err">${esc(errs.join('; '))}</p><div class="embed-foot"><span>⚡ 100% local · Zero uploads</span><a href="${location.origin}/community/" target="_blank" rel="noopener">Browse WandTools Community →</a></div></div>`;
+    return;
+  }
+  const isJs=window.wand.manifest.hasCustomCode(manifest);
+  const isImg=manifest.inputType==='image';
+  const ctrlState={};
+  (manifest.controls||[]).forEach(c=>{ctrlState[c.key]=c.default;});
+  const renderCtrl=c=>{
+    if(c.type==='toggle')return `<label style="display:flex;gap:8px;align-items:center;cursor:pointer"><input type="checkbox" data-ectrl="${esc(c.key)}" ${c.default?'checked':''}> ${esc(c.label)}</label>`;
+    if(c.type==='select')return `<div><label class="lbl">${esc(c.label)}</label><select data-ectrl="${esc(c.key)}">${(c.options||[]).map(o=>`<option value="${esc(o)}" ${o===c.default?'selected':''}>${esc(o)}</option>`).join('')}</select></div>`;
+    if(c.type==='range')return `<div><label class="lbl">${esc(c.label)}: <span data-erval="${esc(c.key)}">${esc(c.default)}</span></label><input type="range" data-ectrl="${esc(c.key)}" min="${c.min??0}" max="${c.max??100}" value="${esc(c.default)}"></div>`;
+    return `<div class="narrow"><label class="lbl">${esc(c.label)}</label><input type="${c.type==='number'?'number':'text'}" data-ectrl="${esc(c.key)}" value="${esc(c.default??'')}" ${c.min!=null?`min="${c.min}"`:''} ${c.max!=null?`max="${c.max}"`:''}></div>`;
+  };
+  let approved=!isJs,imgCanvas=null,lastCanvas=null,seq=0;
+  mount.innerHTML=`
+  <div class="embed-card">
+    <div class="demo-head">
+      <strong style="font-size:18px">${esc(manifest.name)}</strong>
+      <span class="badge ${isJs?'badge-sandbox':'badge-safe'}">${isJs?'🔒 Sandboxed JS · Zero Network':'✓ Official Blocks'}</span>
+    </div>
+    ${manifest.description?`<p style="color:var(--muted);margin:4px 0 10px;font-size:14px">${esc(manifest.description)}</p>`:''}
+    ${!approved?`<div class="trust-banner" id="embedTrust"><strong>⚠ Embedded tool uses custom JS</strong><p>Review source below before running inside the null-origin CSP sandbox.</p><button type="button" class="btn primary btn-sm" id="embedApproveBtn">▶ Run in sandbox</button></div>`:''}
+    ${(manifest.controls||[]).length?`<div class="row" id="embedCtrls" style="margin-bottom:10px;align-items:center">${manifest.controls.map(renderCtrl).join('')}</div>`:''}
+    <div class="row">
+      <div>${isImg
+        ?'<label class="lbl">Image input</label><input type="file" id="embedImgIn" accept="image/*">'
+        :`<label class="lbl">Input</label><textarea id="embedIn" style="min-height:96px" spellcheck="false">${esc(manifest.sampleInput||'')}</textarea>`}</div>
+      <div><label class="lbl">Output</label><div id="embedOutWrap"><div class="out" id="embedOut" style="min-height:96px"></div></div></div>
+    </div>
+    <p class="err" id="embedErr"></p>
+    <div class="btns" style="margin:10px 0 6px">
+      <button type="button" class="btn primary btn-sm" id="embedCopy">Copy output</button>
+      <button type="button" class="btn btn-sm" id="embedDl" hidden>⬇ Download image</button>
+    </div>
+    <details style="margin-top:6px"><summary style="cursor:pointer;color:var(--muted);font-size:13px;font-weight:600">Inspect Source</summary>
+      <div class="out" style="margin-top:6px;font-size:12px">${esc(JSON.stringify(manifest,null,2))}</div>
+    </details>
+    <div class="embed-foot">
+      <span>⚡ 100% local · Zero uploads</span>
+      <a href="${location.origin}/community/#tool=${esc(rawHash)}" target="_blank" rel="noopener">Open / Fork on WandTools →</a>
+    </div>
+  </div>`;
+
+  const exec=async()=>{
+    if(!approved){$('#embedOut').textContent='Paused — click “Run in sandbox” above to execute custom JS.';return;}
+    const my=++seq;$('#embedErr').textContent='';
+    try{
+      let res;
+      if(manifest.code&&manifest.code.trim()){
+        res=window.wand.io.create('text',await window.wand.sandbox.runCode(manifest.code,$('#embedIn').value,{params:ctrlState}));
+      }else if(isImg){
+        if(!imgCanvas){$('#embedOut').textContent='Choose an image above to run.';return;}
+        res=await window.wand.pipeline.run(manifest.blocks,window.wand.io.create('image',imgCanvas),{params:ctrlState});
+      }else{
+        res=await window.wand.pipeline.run(manifest.blocks,window.wand.io.create('text',$('#embedIn').value),{params:ctrlState});
+      }
+      if(my!==seq)return;
+      if(res.type==='image'){
+        lastCanvas=res.data;$('#embedDl').hidden=false;$('#embedCopy').hidden=true;
+        $('#embedOutWrap').innerHTML=`<img src="${res.data.toDataURL('image/png')}" style="max-width:100%;border-radius:10px;border:1px solid var(--line)" alt="Embed output">`;
+      }else{
+        lastCanvas=null;$('#embedDl').hidden=true;$('#embedCopy').hidden=false;
+        $('#embedOutWrap').innerHTML='<div class="out" id="embedOut" style="min-height:96px"></div>';
+        $('#embedOut').textContent=res.type==='json'?JSON.stringify(res.data,null,2):String(res.data);
+      }
+    }catch(e){if(my===seq)$('#embedErr').textContent=e.message;}
+  };
+  $('#embedApproveBtn')?.addEventListener('click',()=>{approved=true;$('#embedTrust').remove();exec();});
+  $('#embedIn')?.addEventListener('input',exec);
+  $('#embedImgIn')?.addEventListener('change',async e=>{
+    const f=e.target.files[0];if(!f)return;
+    const bmp=await createImageBitmap(f);
+    imgCanvas=document.createElement('canvas');imgCanvas.width=bmp.width;imgCanvas.height=bmp.height;
+    imgCanvas.getContext('2d').drawImage(bmp,0,0);exec();
+  });
+  $$('#embedCtrls [data-ectrl]').forEach(el=>{
+    const key=el.dataset.ectrl;
+    const upd=()=>{
+      ctrlState[key]=el.type==='checkbox'?el.checked:(el.type==='number'||el.type==='range'?Number(el.value):el.value);
+      const rv=$(`[data-erval="${key}"]`);if(rv)rv.textContent=el.value;
+      exec();
+    };
+    el.addEventListener(el.type==='checkbox'||el.tagName==='SELECT'?'change':'input',upd);
+  });
+  $('#embedCopy').addEventListener('click',()=>copyText($('#embedOut')?.textContent||''));
+  $('#embedDl').addEventListener('click',()=>{if(lastCanvas)lastCanvas.toBlob(b=>download('wand-embed.png',b),'image/png');});
+  exec();
 };
 
 /* ---------- dispatch ---------- */

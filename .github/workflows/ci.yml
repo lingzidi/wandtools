@@ -1,0 +1,26 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Build static site
+        run: node scripts/build.mjs
+      - name: Syntax check JS files
+        run: |
+          node --check scripts/build.mjs
+          node --check public/assets/wand-sdk.js
+          node --check public/assets/app.js
+          node --check dist/sw.js
+      - name: Run SDK & build test suite
+        run: node test/sdk.test.mjs

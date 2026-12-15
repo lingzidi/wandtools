@@ -1,5 +1,6 @@
 # WandTools (`wandtools.com`)
 
+[![CI](https://github.com/lingzidi/wandtools/actions/workflows/ci.yml/badge.svg)](https://github.com/lingzidi/wandtools/actions/workflows/ci.yml)
 [![npm version](https://img.shields.io/npm/v/wand-sdk?label=wand-sdk&color=f5c542)](https://www.npmjs.com/package/wand-sdk)
 [![SDK License: MIT](https://img.shields.io/badge/SDK-MIT-4ade80.svg)](./LICENSE-sdk)
 [![Platform License: AGPL-3.0](https://img.shields.io/badge/Platform-AGPL--3.0-a78bfa.svg)](./LICENSE)
@@ -29,7 +30,7 @@ No sign-up. No server receiving your JWTs, configs, logs, or photos. Everything 
 
 - **Workbench** (`/`) — Calm, zero-distraction access to 48 global developer, text, security, design, and image primitives (including Local TinyPNG PNG-8 quantization with Before/After slider & Target KB mode, JSON → TS/Zod/Schema, Gzip & AES-256-GCM, X.509 SSL Decoder, SQL Formatter, Code Screenshot Studio, WCAG Contrast & Tailwind Matcher, Invisible Char Inspector, offline QR Code, YAML ⇄ JSON, HMAC-SHA256 Webhook Verifier, and lossless JPEG EXIF Stripper) + the **Cross-Modal Pipeline Builder** with declarative UI control designer, Watermark primitive, batch multi-image ZIP export, and standalone offline HTML export. (Regional Hong Kong utilities live cleanly under `/collections/hk/`.)
 - **Trials** (`/trials/`) — Daily Trial + state-one → state-two block and JS code-golf puzzles, plus a **Custom Puzzle Creator** (`#puzzle=...`) with shareable score cards.
-- **Community** (`/community/`) — Portable micro-apps packaged as typed manifests. Run inline with host-rendered declarative UI controls, export any tool as a single offline `.html` file, inspect source & trust badges, fork into Workbench, or share via stateless compressed URL.
+- **Community** (`/community/`) — Portable micro-apps packaged as typed manifests, plus a **zero-upload AI Micro-App Builder** (copy a ready-to-paste prompt for ChatGPT/Claude/Gemini or use optional browser-only BYOK). Run inline with host-rendered declarative UI controls, export any tool as a single offline `.html` file, embed anywhere via chrome-free `/embed/#tool=...` `<iframe>` widgets, inspect source & trust badges, fork into Workbench, or share via stateless compressed URL.
 - **SDK** (`/sdk/`) — Live docs, interactive sandbox security probe, and npm-ready package (`packages/wand-sdk/`).
 
 ---

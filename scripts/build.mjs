@@ -1,4 +1,5 @@
-import { mkdir, writeFile, copyFile, rm, readdir } from 'node:fs/promises';
+import { mkdir, writeFile, copyFile, rm, readdir, readFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -6,6 +7,8 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dist = path.join(root, 'dist');
 const SITE = 'https://wandtools.com';
 const TODAY = new Date().toISOString().slice(0, 10);
+const assetHash = async f => createHash('sha256').update(await readFile(path.join(root, 'public', 'assets', f))).digest('hex').slice(0, 8);
+const H = { css: await assetHash('style.css'), sdk: await assetHash('wand-sdk.js'), app: await assetHash('app.js') };
 
 // slug, name, category, icon, tagline, about, keywords
 export const TOOLS = [
@@ -82,13 +85,17 @@ ${noindex ? '<meta name="robots" content="noindex,follow">' : ''}
 <meta property="og:title" content="${esc(title)}">
 <meta property="og:description" content="${esc(desc)}">
 <meta property="og:url" content="${url}">
-<meta name="twitter:card" content="summary">
+<meta property="og:image" content="${SITE}/assets/og-card.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="${SITE}/assets/og-card.png">
 <meta name="theme-color" content="#14101f">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="manifest" href="/manifest.webmanifest">
 <script>try{var t=localStorage.getItem('wand-theme');if(t==='light'||t==='dark')document.documentElement.dataset.theme=t}catch(e){}</script>
-<link rel="stylesheet" href="/assets/style.css">
-${ld ? `<script type="application/ld+json">${JSON.stringify(ld)}</script>` : ''}
+<link rel="stylesheet" href="/assets/style.css?v=${H.css}">
+${ld ? (Array.isArray(ld) ? ld : [ld]).map(x => `<script type="application/ld+json">${JSON.stringify(x)}</script>`).join('\n') : ''}
 </head>`;
 }
 
@@ -115,6 +122,7 @@ const FOOTER = `<footer class="footer">
 <div class="footer-in">
 <p><strong>wandtools.com</strong> — local-first, programmable browser workbench &amp; MIT SDK. Your input never leaves your device.</p>
 <nav><a href="/#tools">Workbench</a> · <a href="/trials/">Trials</a> · <a href="/community/">Community</a> · <a href="/sdk/">SDK (MIT)</a> · <a href="/collections/hk/">Hong Kong Utilities</a> · <a href="/about/">About</a> · <a href="/privacy/">Privacy</a></nav>
+<nav style="font-size:13.5px">Compare: <a href="/alternatives/tinypng/">vs TinyPNG</a> · <a href="/alternatives/cyberchef/">vs CyberChef</a> · <a href="/alternatives/it-tools/">vs IT-Tools</a></nav>
 <p class="footer-small">© ${new Date().getFullYear()} WandTools. Core SDK licensed under MIT; platform under AGPL-3.0. Zero-upload browser computation.</p>
 </div>
 </footer>
@@ -125,8 +133,8 @@ const FOOTER = `<footer class="footer">
 </div>
 </div>
 <script>window.__TOOLS__=${JSON.stringify(TOOLS.map(({slug,name,cat,icon,tag,kw,regional})=>({slug,name,cat,icon,tag,kw,regional})))}</script>
-<script src="/assets/wand-sdk.js" defer></script>
-<script src="/assets/app.js" defer></script>
+<script src="/assets/wand-sdk.js?v=${H.sdk}" defer></script>
+<script src="/assets/app.js?v=${H.app}" defer></script>
 </body>
 </html>`;
 
@@ -219,8 +227,21 @@ ${FOOTER}`;
 function toolPage(t) {
   const url = `${SITE}/tools/${t.slug}/`;
   const related = TOOLS.filter(x=>x.cat===t.cat && x.slug!==t.slug).slice(0,4);
-  const ld = {'@context':'https://schema.org','@type':'WebApplication',name:t.name,url,applicationCategory:'UtilitiesApplication',operatingSystem:'Any',offers:{'@type':'Offer',price:'0',priceCurrency:'USD'},description:t.about};
   const backHref = t.regional === 'hk' ? '/collections/hk/' : '/#tools';
+  const faq1 = 'Computation runs locally using JavaScript, Canvas, and Web Crypto. (If you use the optional AI Portrait Background Remover, the segmentation model weights are downloaded and cached locally on first use; your image never leaves your device.)';
+  const faq2 = 'Yes — open the Pipeline Builder to stack primitives and sandboxed JS into reusable workflows, or embed wand-sdk (MIT) in your own app.';
+  const ld = [
+    {'@context':'https://schema.org','@type':'WebApplication',name:t.name,url,applicationCategory:'UtilitiesApplication',operatingSystem:'Any',offers:{'@type':'Offer',price:'0',priceCurrency:'USD'},description:t.about},
+    {'@context':'https://schema.org','@type':'BreadcrumbList',itemListElement:[
+      {'@type':'ListItem',position:1,name:'Workbench',item:SITE+'/'},
+      {'@type':'ListItem',position:2,name:t.cat,item:SITE+backHref},
+      {'@type':'ListItem',position:3,name:t.name,item:url},
+    ]},
+    {'@context':'https://schema.org','@type':'FAQPage',mainEntity:[
+      {'@type':'Question',name:'Is my data uploaded anywhere?',acceptedAnswer:{'@type':'Answer',text:faq1}},
+      {'@type':'Question',name:'Can I chain this with other tools?',acceptedAnswer:{'@type':'Answer',text:faq2}},
+    ]},
+  ];
   return head({title:`${t.name} — Local-First Browser Tool | WandTools`,desc:`${t.tag}. ${t.about} Free, no sign-up, runs locally in your browser.`,url,ld}) + `<body data-tool="${t.slug}">
 ${header('workbench')}
 <main class="tool-main">
@@ -336,6 +357,64 @@ await writeFile(path.join(dist,'sdk','index.html'),spacePage('sdk','wand-sdk —
 
 await writeFile(path.join(dist,'404.html'),simplePage('404','Page not found',`<p>That page doesn't exist — but the tool you want probably does. <a href="/#tools">Browse the Workbench</a> or press <kbd>Ctrl K</kbd> to search all ${TOOLS.length} tools.</p>`));
 
+// Chrome-free embeddable micro-app host (/embed/#tool=... or #r=...)
+await mkdir(path.join(dist,'embed'),{recursive:true});
+await writeFile(path.join(dist,'embed','index.html'), head({
+  title:'WandTools Embeddable Micro-App',
+  desc:'Zero-upload local browser micro-app powered by WandTools.',
+  url:`${SITE}/embed/`,
+  noindex:true,
+}) + `<body data-page="embed" class="embed-body">
+<main class="embed-main" id="embedApp"></main>
+<script src="/assets/wand-sdk.js?v=${H.sdk}" defer></script>
+<script src="/assets/app.js?v=${H.app}" defer></script>
+</body>
+</html>`);
+
+// High-intent comparison landing pages (/alternatives/*/)
+const ALT_PAGES = [
+  ['tinypng', 'Offline TinyPNG Alternative — Local PNG-8 Quantization, Zero Uploads',
+   'Compress PNGs 50–75% locally in your browser with Median-Cut PNG-8 quantization, Before/After split slider, target KB limit & batch ZIP. No 5MB or 20-file cap.',
+   `<p>Unlike server-based image compressors that require uploading photos over the network and enforce 5MB or 20-image limits, <a href="/tools/image-compressor/">WandTools Image Compressor</a> runs true <strong>Median-Cut PNG-8 color quantization + Floyd-Steinberg dithering</strong> entirely inside your browser.</p>
+   <table class="kv">
+     <tr><td><strong>Privacy &amp; Uploads</strong></td><td><strong>WandTools:</strong> 0 bytes uploaded (100% local) · <strong>TinyPNG:</strong> Uploads image to remote servers</td></tr>
+     <tr><td><strong>File Limits</strong></td><td><strong>WandTools:</strong> Unlimited files &amp; sizes · <strong>TinyPNG:</strong> 20 images / 5 MB free tier cap</td></tr>
+     <tr><td><strong>PNG-8 Lossy + Alpha</strong></td><td><strong>WandTools:</strong> Built-in PLTE + tRNS quantization · <strong>TinyPNG:</strong> Yes (server-side)</td></tr>
+     <tr><td><strong>Visual Compare &amp; Target KB</strong></td><td><strong>WandTools:</strong> Split-screen slider + auto-fit max KB + batch ZIP · <strong>TinyPNG:</strong> Basic list</td></tr>
+     <tr><td><strong>Offline PWA</strong></td><td><strong>WandTools:</strong> Works with Wi-Fi off · <strong>TinyPNG:</strong> Requires internet</td></tr>
+   </table>
+   <div class="btns"><a class="btn primary" href="/tools/image-compressor/">▣ Open Local PNG-8 Compressor</a><a class="btn" href="/tools/image-format-converter/">PNG / WebP / AVIF Batch Converter</a><a class="btn" href="/tools/exif-stripper/">Lossless EXIF Stripper</a></div>`],
+  ['cyberchef', 'Modern CyberChef Alternative — Composable Pipelines, Null-Origin Sandbox & MIT SDK',
+   'Chain text, JSON, YAML, AES-GCM, Gzip, X.509 & image primitives, write sandboxed JS with declarative UI controls, or export standalone offline HTML micro-apps.',
+   `<p>CyberChef is legendary for DFIR and binary ops, while <a href="/tools/pipeline-builder/">WandTools</a> brings a modern developer workbench combining <strong>text + image cross-modal pipelines</strong>, a <strong>null-origin CSP JS sandbox</strong>, host-rendered UI controls, and a tiny <strong>MIT SDK</strong>.</p>
+   <table class="kv">
+     <tr><td><strong>Custom Scripting</strong></td><td><strong>WandTools:</strong> Sandboxed JS + declarative UI controls · <strong>CyberChef:</strong> Built-in operations only</td></tr>
+     <tr><td><strong>Cross-Modal Pipelines</strong></td><td><strong>WandTools:</strong> Text → QR Image, Image → Metadata JSON, AI Cutout · <strong>CyberChef:</strong> Byte/text focus</td></tr>
+     <tr><td><strong>Portable Export</strong></td><td><strong>WandTools:</strong> 1-click ~20KB standalone offline HTML + iframe embed · <strong>CyberChef:</strong> URL recipe link</td></tr>
+     <tr><td><strong>Learning Curve</strong></td><td><strong>WandTools:</strong> Interactive Trials &amp; JS Code Golf puzzles · <strong>CyberChef:</strong> Steep operation list</td></tr>
+     <tr><td><strong>Embeddable SDK</strong></td><td><strong>WandTools:</strong> <code>npm install wand-sdk</code> (MIT, zero deps) · <strong>CyberChef:</strong> Heavy bundle</td></tr>
+   </table>
+   <div class="btns"><a class="btn primary" href="/tools/pipeline-builder/">🧱 Open Pipeline Builder</a><a class="btn" href="/tools/gzip-aes-codec/">AES-256-GCM &amp; Gzip</a><a class="btn" href="/tools/x509-decoder/">X.509 SSL Decoder</a></div>`],
+  ['it-tools', 'Programmable IT-Tools Alternative — 48+ Composable Primitives & Offline Export',
+   'Everything in a fast local-first developer toolbox, plus composable pipelines, null-origin sandboxed JS, standalone HTML export & MIT wand-sdk.',
+   `<p>Static toolboxes like IT-Tools give you isolated single-purpose pages. <strong>WandTools</strong> gives you 48+ clean developer utilities <em>plus</em> the ability to snap them together into reusable pipelines, generate tools with AI safely, and export standalone offline apps.</p>
+   <table class="kv">
+     <tr><td><strong>Tool Chaining</strong></td><td><strong>WandTools:</strong> Composable pipelines + cross-modal typed I/O · <strong>IT-Tools:</strong> Independent tools only</td></tr>
+     <tr><td><strong>Extensibility</strong></td><td><strong>WandTools:</strong> Sandboxed JS + declarative controls + Community · <strong>IT-Tools:</strong> Fork &amp; rebuild Vue app</td></tr>
+     <tr><td><strong>Sharing &amp; Embedding</strong></td><td><strong>WandTools:</strong> Compressed <code>#tool=</code> links, standalone HTML &amp; <code>/embed/</code> · <strong>IT-Tools:</strong> URL route only</td></tr>
+     <tr><td><strong>SDK &amp; Gamified Practice</strong></td><td><strong>WandTools:</strong> MIT <code>wand-sdk</code> on npm + Trials arena · <strong>IT-Tools:</strong> App only</td></tr>
+   </table>
+   <div class="btns"><a class="btn primary" href="/#tools">🧰 Browse All 48+ Tools</a><a class="btn" href="/community/">🌐 Explore Community Micro-Apps</a><a class="btn" href="/sdk/">📦 wand-sdk (MIT)</a></div>`],
+];
+for (const [slug, title, desc, body] of ALT_PAGES) {
+  const dir = path.join(dist, 'alternatives', slug);
+  await mkdir(dir, { recursive: true });
+  await writeFile(path.join(dir, 'index.html'), head({ title: `${title} | WandTools`, desc, url: `${SITE}/alternatives/${slug}/` }) + `<body>
+${header()}
+<main class="tool-main"><nav class="crumbs" aria-label="Breadcrumb"><a href="/">Workbench</a> › <span>Alternatives</span> › <span>${esc(slug)}</span></nav><h1>${esc(title)}</h1><section class="tool-about">${body}</section></main>
+${FOOTER}`);
+}
+
 for (const f of await readdir(path.join(root,'public','assets'))) {
   await copyFile(path.join(root,'public','assets',f), path.join(dist,'assets',f));
 }
@@ -346,8 +425,8 @@ await copyFile(path.join(root, 'public', 'assets', 'wand-sdk.js'), path.join(pkg
 await copyFile(path.join(root, 'LICENSE-sdk'), path.join(pkgDir, 'LICENSE'));
 
 // Generate offline-first PWA Service Worker
-const swCache = `wandtools-v5-${TODAY}`;
-const swUrls = ['/', '/trials/', '/community/', '/sdk/', '/tools/pipeline-builder/', '/assets/style.css', '/assets/wand-sdk.js', '/assets/app.js', '/favicon.svg', '/manifest.webmanifest'];
+const swCache = `wandtools-v6-${TODAY}`;
+const swUrls = ['/', '/trials/', '/community/', '/sdk/', '/embed/', '/tools/pipeline-builder/', `/assets/style.css?v=${H.css}`, `/assets/wand-sdk.js?v=${H.sdk}`, `/assets/app.js?v=${H.app}`, '/assets/wand-sdk.js', '/favicon.svg', '/manifest.webmanifest'];
 await writeFile(path.join(dist, 'sw.js'), `const CACHE = ${JSON.stringify(swCache)};
 const CORE = ${JSON.stringify(swUrls)};
 self.addEventListener('install', e => {
@@ -381,9 +460,13 @@ await writeFile(path.join(dist,'_headers'),`/*
 /sw.js
   Cache-Control: no-cache, no-store, must-revalidate
 
+/embed/*
+  ! X-Frame-Options
+  Content-Security-Policy: frame-ancestors *
+
 /assets/*
-  Cache-Control: public, max-age=3600, stale-while-revalidate=86400
+  Cache-Control: public, max-age=86400, stale-while-revalidate=604800
 `);
-const urls = ['/',...TOOLS.map(t=>`/tools/${t.slug}/`),'/collections/hk/','/trials/','/community/','/sdk/','/about/','/privacy/'];
+const urls = ['/',...TOOLS.map(t=>`/tools/${t.slug}/`),'/collections/hk/','/alternatives/tinypng/','/alternatives/cyberchef/','/alternatives/it-tools/','/trials/','/community/','/sdk/','/about/','/privacy/'];
 await writeFile(path.join(dist,'sitemap.xml'),`<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.map(u=>`  <url><loc>${SITE}${u}</loc><lastmod>${TODAY}</lastmod></url>`).join('\n')}\n</urlset>\n`);
 console.log(`Built ${TOOLS.length} tools (${GLOBAL_TOOLS.length} global + ${HK_TOOLS.length} regional), ${urls.length} sitemap URLs -> dist/`);

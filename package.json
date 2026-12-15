@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "build": "node scripts/build.mjs",
+    "test": "node scripts/build.mjs && node test/sdk.test.mjs",
     "dev": "node scripts/build.mjs && npx --yes serve dist"
   }
 }
