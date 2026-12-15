@@ -82,9 +82,10 @@ function header(active='') {
   return `<header class="topbar">
 <a class="brand" href="/"><span class="brand-wand" aria-hidden="true">✦</span>wand<span>tools</span></a>
 <nav class="topnav" aria-label="Main">
-<a href="/#tools">All tools</a>
-<a href="/about/">About</a>
-<a href="/privacy/">Privacy</a>
+<a href="/#tools">Workbench</a>
+<a href="/trials/">Trials</a>
+<a href="/community/">Community</a>
+<a href="/sdk/">SDK</a>
 <button class="kbd-btn" id="paletteBtn" type="button" aria-label="Search tools">⌕ <kbd>Ctrl K</kbd></button>
 </nav>
 </header>`;
@@ -93,7 +94,7 @@ function header(active='') {
 const FOOTER = `<footer class="footer">
 <div class="footer-in">
 <p><strong>wandtools.com</strong> — free online tools that run entirely in your browser. Your files and text are never uploaded.</p>
-<nav><a href="/#tools">All tools</a> · <a href="/about/">About</a> · <a href="/privacy/">Privacy</a></nav>
+<nav><a href="/#tools">Workbench</a> · <a href="/trials/">Trials</a> · <a href="/community/">Community</a> · <a href="/sdk/">SDK</a> · <a href="/about/">About</a> · <a href="/privacy/">Privacy</a></nav>
 <p class="footer-small">© ${new Date().getFullYear()} WandTools. Client-side computation only — works offline once loaded.</p>
 </div>
 </footer>
@@ -104,6 +105,7 @@ const FOOTER = `<footer class="footer">
 </div>
 </div>
 <script>window.__TOOLS__=${JSON.stringify(TOOLS.map(({slug,name,cat,icon,tag,kw})=>({slug,name,cat,icon,tag,kw})))}</script>
+<script src="/assets/wand-sdk.js" defer></script>
 <script src="/assets/app.js" defer></script>
 </body>
 </html>`;
@@ -133,6 +135,11 @@ ${header()}
 <button type="button" class="chip on" data-cat="All">All</button>
 ${CATS.map(c=>`<button type="button" class="chip" data-cat="${esc(c)}">${esc(c)}</button>`).join('')}
 </div>
+</section>
+<section class="promise" style="margin-top:26px">
+<div><strong>🧰 Workbench</strong><p>40 tools and the Pipeline Builder. Calm, fast, zero distractions — get the job done.</p><p><a href="/#tools">Open the workbench →</a></p></div>
+<div><strong>🏟 Trials</strong><p>State one → state two. Stack blocks to transform the input into the target. Learn the components by playing.</p><p><a href="/trials/">Enter the arena →</a></p></div>
+<div><strong>🌐 Community</strong><p>Micro-tools built from the same blocks. Fork a recipe, remix it, share your own by link.</p><p><a href="/community/">Browse micro-tools →</a></p></div>
 </section>
 <section id="recentWrap" class="shelf" hidden><h2>Recently used</h2><div class="grid" id="recentGrid"></div></section>
 <section id="favWrap" class="shelf" hidden><h2>★ Favourites</h2><div class="grid" id="favGrid"></div></section>
@@ -206,6 +213,33 @@ await writeFile(path.join(dist,'privacy','index.html'),simplePage('privacy','Pri
 <p><strong>Your input never leaves your device.</strong> Every tool on wandtools.com computes locally in your browser. Text you paste, files you open, passwords you generate and numbers you check are not transmitted to us or to any third party.</p>
 <p>Favourites and recently-used tools are stored only in your browser's local storage, on your device. Clearing your browser data removes them.</p>
 <p>The site is served as static files. Like any website, the hosting provider may log standard request metadata (IP address, browser type, pages requested) for security and delivery; this never includes tool input, because tool input is never sent.</p>`));
+
+function spacePage(slug,title,desc,intro,mountId) {
+  return head({title:`${title} | WandTools`,desc,url:`${SITE}/${slug}/`}) + `<body data-page="${slug}">
+${header()}
+<main class="tool-main" style="max-width:980px">
+<h1 style="margin:30px 0 8px;font-size:clamp(30px,5vw,44px);letter-spacing:-.02em">${esc(title)}</h1>
+<p style="color:var(--muted);font-size:17px;max-width:760px">${intro}</p>
+<div id="${mountId}"></div>
+</main>
+${FOOTER}`;
+}
+await mkdir(path.join(dist,'trials'),{recursive:true});
+await writeFile(path.join(dist,'trials','index.html'),spacePage('trials','Trials — 試煉場',
+  'Puzzle trials: transform state one into state two by stacking WandTools blocks. Learn the components by playing.',
+  'Every trial gives you <strong>state one</strong> (the input) and <strong>state two</strong> (the target). Stack blocks until your output matches the target exactly. Fewer blocks, more stars. Solutions you find can be saved as your own micro-tools.',
+  'trialsApp'));
+await mkdir(path.join(dist,'community'),{recursive:true});
+await writeFile(path.join(dist,'community','index.html'),spacePage('community','Community — 社群市集',
+  'Micro-tools built from WandTools blocks. Fork, remix and share recipes by link.',
+  'Micro-tools are just block recipes with a manifest. <strong>Fork</strong> one into the Pipeline Builder, remix it, then publish your version as a shareable link. Accounts and cloud sync are on the roadmap; today everything lives in your browser and in links you share.',
+  'communityApp'));
+await mkdir(path.join(dist,'sdk'),{recursive:true});
+await writeFile(path.join(dist,'sdk','index.html'),spacePage('sdk','wand-sdk — Developer SDK',
+  'The MIT-licensed core components behind wandtools.com: text and image blocks, pipeline runner, manifest schema and a sandboxed code runner.',
+  'The same components that power this site, as a library. <strong>MIT licensed</strong> — build tools, plugins and products on top of it freely.',
+  'sdkApp'));
+
 await writeFile(path.join(dist,'404.html'),simplePage('404','Page not found',`<p>That page doesn't exist — but the tool you want probably does. <a href="/#tools">Browse all ${TOOLS.length} tools</a> or press Ctrl K to search.</p>`));
 
 for (const f of await readdir(path.join(root,'public','assets'))) {
@@ -214,6 +248,6 @@ for (const f of await readdir(path.join(root,'public','assets'))) {
 await writeFile(path.join(dist,'favicon.svg'),`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" rx="22" fill="#14101f"/><path d="M28 76 L66 34" stroke="#f5c542" stroke-width="9" stroke-linecap="round"/><path d="M74 14 l3.5 9 9 3.5 -9 3.5 -3.5 9 -3.5 -9 -9 -3.5 9 -3.5z" fill="#a78bfa"/><circle cx="50" cy="52" r="4" fill="#fff"/></svg>`);
 await writeFile(path.join(dist,'manifest.webmanifest'),JSON.stringify({name:'WandTools',short_name:'WandTools',start_url:'/',display:'standalone',background_color:'#14101f',theme_color:'#14101f',icons:[{src:'/favicon.svg',sizes:'any',type:'image/svg+xml'}]},null,2));
 await writeFile(path.join(dist,'robots.txt'),`User-agent: *\nAllow: /\n\nSitemap: ${SITE}/sitemap.xml\n`);
-const urls = ['/',...TOOLS.map(t=>`/tools/${t.slug}/`),'/about/','/privacy/'];
+const urls = ['/',...TOOLS.map(t=>`/tools/${t.slug}/`),'/trials/','/community/','/sdk/','/about/','/privacy/'];
 await writeFile(path.join(dist,'sitemap.xml'),`<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.map(u=>`  <url><loc>${SITE}${u}</loc><lastmod>${TODAY}</lastmod></url>`).join('\n')}\n</urlset>\n`);
 console.log(`Built ${TOOLS.length} tools, ${urls.length} sitemap URLs -> dist/`);

@@ -1034,95 +1034,10 @@ IMPL['image-format-converter']=()=>{
 
 /* ---------- pipeline builder (搭積木) ---------- */
 IMPL['pipeline-builder']=()=>{
-  const TEXT_BLOCKS={
-    'trim':{name:'Trim lines',fn:t=>t.split('\n').map(l=>l.trim()).join('\n')},
-    'remove-empty':{name:'Remove empty lines',fn:t=>t.split('\n').filter(l=>l.trim()).join('\n')},
-    'dedupe':{name:'Remove duplicate lines',fn:t=>[...new Set(t.split('\n'))].join('\n')},
-    'sort-az':{name:'Sort lines A–Z',fn:t=>t.split('\n').sort((a,b)=>a.localeCompare(b)).join('\n')},
-    'sort-za':{name:'Sort lines Z–A',fn:t=>t.split('\n').sort((a,b)=>b.localeCompare(a)).join('\n')},
-    'reverse-lines':{name:'Reverse line order',fn:t=>t.split('\n').reverse().join('\n')},
-    'upper':{name:'UPPERCASE',fn:t=>t.toUpperCase()},
-    'lower':{name:'lowercase',fn:t=>t.toLowerCase()},
-    'title':{name:'Title Case',fn:t=>t.toLowerCase().replace(/\b\w/g,c=>c.toUpperCase())},
-    'slug-lines':{name:'Slugify each line',fn:t=>t.split('\n').map(l=>l.normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff]+/g,'-').replace(/^-+|-+$/g,'')).join('\n')},
-    'base64-enc':{name:'Base64 encode',fn:t=>b64enc(t)},
-    'base64-dec':{name:'Base64 decode',fn:t=>b64dec(t)},
-    'url-enc':{name:'URL encode',fn:t=>encodeURIComponent(t)},
-    'url-dec':{name:'URL decode',fn:t=>decodeURIComponent(t.replace(/\+/g,' '))},
-    'json-format':{name:'JSON format',fn:t=>JSON.stringify(JSON.parse(t),null,2)},
-    'json-minify':{name:'JSON minify',fn:t=>JSON.stringify(JSON.parse(t))},
-    'html-escape':{name:'HTML escape',fn:t=>esc(t)},
-    'rot13':{name:'ROT13',fn:t=>t.replace(/[a-zA-Z]/g,c=>{const b=c<='Z'?65:97;return String.fromCharCode((c.charCodeAt(0)-b+13)%26+b);})},
-    'reverse-text':{name:'Reverse text',fn:t=>[...t].reverse().join('')},
-    'extract-emails':{name:'Extract emails',fn:t=>(t.match(/[\w.+-]+@[\w-]+\.[\w.]+/g)||[]).join('\n')},
-    'extract-urls':{name:'Extract URLs',fn:t=>(t.match(/https?:\/\/[^\s"'<>]+/g)||[]).join('\n')},
-    'extract-numbers':{name:'Extract numbers',fn:t=>(t.match(/-?\d[\d,]*(?:\.\d+)?/g)||[]).join('\n')},
-    'find-replace':{name:'Find & replace',param:{label:'find → replace (use =>)',def:'foo => bar'},fn:(t,p)=>{
-      const i=p.indexOf('=>');if(i<0)throw new Error('Use format: find => replace');
-      return t.split(p.slice(0,i).trim()).join(p.slice(i+2).trim());}},
-    'prefix-suffix':{name:'Wrap each line',param:{label:'prefix|suffix',def:'- |'},fn:(t,p)=>{
-      const[pre='',suf='']=p.split('|');return t.split('\n').map(l=>pre+l+suf).join('\n');}},
-    'sha256':{name:'SHA-256 hash',async:true,fn:async t=>{
-      const buf=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(t));
-      return[...new Uint8Array(buf)].map(b=>b.toString(16).padStart(2,'0')).join('');}},
-    'word-count':{name:'Word count summary',fn:t=>{
-      const words=(t.match(/[\p{L}\p{N}]+/gu)||[]).length;
-      return `Words: ${words}\nCharacters: ${t.length}\nLines: ${t.split('\n').length}`;}},
-  };
-  const IMG_BLOCKS={
-    'resize':{name:'Resize (max width)',param:{label:'max width px',def:'1200'},fn:(c,p)=>{
-      const mw=Math.max(16,+p||1200);if(c.width<=mw)return c;
-      const o=document.createElement('canvas');o.width=mw;o.height=Math.round(c.height*mw/c.width);
-      o.getContext('2d').drawImage(c,0,0,o.width,o.height);return o;}},
-    'crop-square':{name:'Crop square (centre)',fn:c=>{
-      const s=Math.min(c.width,c.height),o=document.createElement('canvas');o.width=o.height=s;
-      o.getContext('2d').drawImage(c,(c.width-s)/2,(c.height-s)/2,s,s,0,0,s,s);return o;}},
-    'rotate-90':{name:'Rotate 90°',fn:c=>{
-      const o=document.createElement('canvas');o.width=c.height;o.height=c.width;
-      const x=o.getContext('2d');x.translate(o.width/2,o.height/2);x.rotate(Math.PI/2);
-      x.drawImage(c,-c.width/2,-c.height/2);return o;}},
-    'flip-h':{name:'Flip horizontal',fn:c=>{
-      const o=document.createElement('canvas');o.width=c.width;o.height=c.height;
-      const x=o.getContext('2d');x.translate(c.width,0);x.scale(-1,1);x.drawImage(c,0,0);return o;}},
-    'grayscale':{name:'Grayscale',fn:c=>filterBlock(c,'grayscale(1)')},
-    'invert':{name:'Invert colors',fn:c=>filterBlock(c,'invert(1)')},
-    'blur':{name:'Blur',param:{label:'radius px',def:'4'},fn:(c,p)=>filterBlock(c,`blur(${Math.max(0,+p||0)}px)`)},
-    'brightness':{name:'Brightness',param:{label:'% (100 = same)',def:'120'},fn:(c,p)=>filterBlock(c,`brightness(${Math.max(0,+p||100)}%)`)},
-    'contrast':{name:'Contrast',param:{label:'% (100 = same)',def:'120'},fn:(c,p)=>filterBlock(c,`contrast(${Math.max(0,+p||100)}%)`)},
-    'saturate':{name:'Saturation',param:{label:'% (100 = same)',def:'150'},fn:(c,p)=>filterBlock(c,`saturate(${Math.max(0,+p||100)}%)`)},
-    'bg-remove-solid':{name:'Remove solid background',param:{label:'tolerance',def:'42'},fn:(c,p)=>{
-      const tol=Math.max(1,+p||42),W=c.width,H=c.height;
-      const o=document.createElement('canvas');o.width=W;o.height=H;
-      const ctx=o.getContext('2d');ctx.drawImage(c,0,0);
-      const img=ctx.getImageData(0,0,W,H),d=img.data;
-      let br=0,bg=0,bb=0,n=0;
-      for(const[cx,cy]of[[0,0],[W-1,0],[0,H-1],[W-1,H-1]])
-        for(let y=Math.max(0,cy-4);y<Math.min(H,cy+5);y++)for(let x=Math.max(0,cx-4);x<Math.min(W,cx+5);x++){
-          const i=(y*W+x)*4;br+=d[i];bg+=d[i+1];bb+=d[i+2];n++;}
-      br/=n;bg/=n;bb/=n;
-      const dist=i=>Math.hypot(d[i]-br,d[i+1]-bg,d[i+2]-bb);
-      const seen=new Uint8Array(W*H),stack=[];
-      const push=(x,y)=>{if(x<0||y<0||x>=W||y>=H)return;const q=y*W+x;
-        if(seen[q])return;seen[q]=1;if(dist(q*4)<=tol)stack.push(q);};
-      for(let x=0;x<W;x++){push(x,0);push(x,H-1);}
-      for(let y=0;y<H;y++){push(0,y);push(W-1,y);}
-      while(stack.length){const q=stack.pop(),x=q%W,y=(q/W)|0;
-        d[q*4+3]=0;push(x+1,y);push(x-1,y);push(x,y+1);push(x,y-1);}
-      ctx.putImageData(img,0,0);return o;}},
-    'round-corners':{name:'Round corners',param:{label:'radius px',def:'40'},fn:(c,p)=>{
-      const o=document.createElement('canvas');o.width=c.width;o.height=c.height;
-      const x=o.getContext('2d');x.beginPath();
-      x.roundRect(0,0,c.width,c.height,Math.max(0,+p||0));x.clip();x.drawImage(c,0,0);return o;}},
-    'border':{name:'Add border',param:{label:'width px | color',def:'24 | #ffffff'},fn:(c,p)=>{
-      const[wRaw,col='#ffffff']=p.split('|');const w=Math.max(0,+wRaw||0);
-      const o=document.createElement('canvas');o.width=c.width+w*2;o.height=c.height+w*2;
-      const x=o.getContext('2d');x.fillStyle=col.trim();x.fillRect(0,0,o.width,o.height);
-      x.drawImage(c,w,w);return o;}},
-  };
-  function filterBlock(c,f){
-    const o=document.createElement('canvas');o.width=c.width;o.height=c.height;
-    const x=o.getContext('2d');x.filter=f;x.drawImage(c,0,0);return o;
-  }
+  const TEXT_BLOCKS={...window.wand.blocks.text,
+    'custom-js':{name:'Custom JS (sandboxed)',param:{label:'JS code, input variable, return string',def:'return input.toUpperCase();'},
+      fn:(t,p)=>window.wand.sandbox.runCode(p,t)}};
+  const IMG_BLOCKS=window.wand.blocks.image;
   const PRESETS={
     text:[
       ['🧹 Clean a list',['trim','remove-empty','dedupe','sort-az']],
@@ -1131,6 +1046,7 @@ IMPL['pipeline-builder']=()=>{
       ['🔐 Encode + hash',['trim','base64-enc','sha256']],
     ],
     image:[
+      ['🧑 Portrait cutout 人像去背',['bg-remove-ai','resize']],
       ['🛍 Product shot',['bg-remove-solid','resize','border']],
       ['📱 Social square',['crop-square','resize','saturate']],
       ['🎞 Vintage',['grayscale','contrast','border']],
@@ -1216,20 +1132,23 @@ Apple </textarea>
     $$('#chain [data-down]').forEach(b=>b.addEventListener('click',()=>{
       const i=+b.dataset.down;[chain[i+1],chain[i]]=[chain[i],chain[i+1]];renderChain();run();}));
   };
-  let finalCanvas=null;
+  let finalCanvas=null,runSeq=0;
   const run=async()=>{
+    const my=++runSeq;
     const err=$('#pipeErr');err.textContent='';
     try{
       if(mode==='text'){
         let t=$('#pipeIn').value;
-        for(const step of chain)t=await TEXT_BLOCKS[step.id].fn(t,step.param);
+        for(const step of chain){t=await TEXT_BLOCKS[step.id].fn(t,step.param);if(my!==runSeq)return;}
         $('#pipeOutWrap').innerHTML='<div class="out" id="pipeOut"></div>';
         $('#pipeOut').textContent=t;
       }else{
         if(!imgCanvas){$('#pipeOutWrap').innerHTML='<div class="out">Choose an image to run the pipeline.</div>';return;}
+        if(chain.some(s=>IMG_BLOCKS[s.id].async))
+          $('#pipeOutWrap').innerHTML='<div class="out">Running AI on your device… (first use downloads the model; your photo is never uploaded)</div>';
         let c=imgCanvas;
         const thumbs=[];
-        for(const step of chain){c=IMG_BLOCKS[step.id].fn(c,step.param);thumbs.push(c);}
+        for(const step of chain){c=await IMG_BLOCKS[step.id].fn(c,step.param);if(my!==runSeq)return;thumbs.push(c);}
         finalCanvas=c;
         $('#pipeOutWrap').innerHTML=
           (thumbs.length>1?`<div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px">${thumbs.map((t,i)=>
@@ -1237,7 +1156,7 @@ Apple </textarea>
           +`<img src="${c.toDataURL('image/png')}" style="max-width:100%;border-radius:12px;border:1px solid var(--line);background:repeating-conic-gradient(#3a3157 0% 25%,#241c40 0% 50%) 0 0/22px 22px" alt="Pipeline result">
           <p style="color:var(--muted)">${c.width} × ${c.height}px</p>`;
       }
-    }catch(e){err.textContent='Block failed: '+e.message;}
+    }catch(e){if(my===runSeq)err.textContent='Block failed: '+e.message;}
   };
   const setMode=m=>{
     mode=m;chain=[];
@@ -1315,5 +1234,304 @@ Apple </textarea>
   renderChain();run();renderSaved();
 };
 
+
+/* ---------- Trials / Community / SDK pages ---------- */
+const PAGES={};
+PAGES['trials']=()=>{
+  const mount=$('#trialsApp');if(!mount)return;
+  const LEVELS=[
+    {id:'clean-list',title:'1 · First Steps',type:'text',par:4,
+     desc:'A messy shopping list. Clean it: trim, drop empties and duplicates, sort A–Z.',
+     input:'  Banana\napple\nBanana\n\n cherry\nApple ',
+     solution:[{id:'trim'},{id:'remove-empty'},{id:'dedupe'},{id:'sort-az'}],
+     allowed:['trim','remove-empty','dedupe','sort-az','sort-za','lower','upper']},
+    {id:'slug-titles',title:'2 · Slug Factory',type:'text',par:3,
+     desc:'Turn blog titles into URL slugs, one per line, no duplicates.',
+     input:'Hello World!\n10 Best Cafés in Hong Kong\nHello World!',
+     solution:[{id:'trim'},{id:'slug-lines'},{id:'dedupe'}],
+     allowed:['trim','slug-lines','dedupe','lower','sort-az','remove-empty']},
+    {id:'json-rescue',title:'3 · JSON Rescue',type:'text',par:1,
+     desc:'One block. Make this JSON readable.',
+     input:'{"wand":{"tools":40,"clientSide":true},"trials":["state-one","state-two"]}',
+     solution:[{id:'json-format'}],
+     allowed:['json-format','json-minify','trim','base64-enc']},
+    {id:'secret',title:'4 · The Secret Message',type:'text',par:3,
+     desc:'Layers: something encoded, something rotated. Recover the plain sentence, lowercase.',
+     input:b64enc('GUR JNAQ PUBBFRF GUR JVMNEQ'),
+     solution:[{id:'base64-dec'},{id:'rot13'},{id:'lower'}],
+     allowed:['base64-dec','base64-enc','rot13','lower','upper','reverse-text','url-dec']},
+    {id:'emails',title:'5 · Email Harvest',type:'text',par:3,
+     desc:'Pull every email out of the noise, lowercase, unique, sorted.',
+     input:'Contact Alice@Example.com, bob@test.org or alice@example.com. CC: Carol@WandTools.com!',
+     solution:[{id:'extract-emails'},{id:'lower'},{id:'dedupe'},{id:'sort-az'}],
+     allowed:['extract-emails','extract-urls','lower','dedupe','sort-az','trim']},
+    {id:'log-numbers',title:'6 · Log Miner',type:'text',par:2,
+     desc:'Extract the numbers from this log, then remove duplicates.',
+     input:'req 200 in 45ms; req 404 in 12ms; req 200 in 45ms; cache 98%',
+     solution:[{id:'extract-numbers'},{id:'dedupe'}],
+     allowed:['extract-numbers','extract-emails','dedupe','sort-az','trim','remove-empty']},
+    {id:'wrap-list',title:'7 · Markdown List',type:'text',par:2,
+     desc:'Clean the list and wrap each line as a Markdown bullet. (Wrap block param: "- |")',
+     input:'  wand\nsdk\n  trials ',
+     solution:[{id:'trim'},{id:'prefix-suffix',param:'- |'}],
+     allowed:['trim','prefix-suffix','upper','sort-az','dedupe']},
+    {id:'hash-it',title:'8 · Fingerprint',type:'text',par:2,
+     desc:'Trim the passphrase, then fingerprint it with SHA-256.',
+     input:'  open sesame  ',
+     solution:[{id:'trim'},{id:'sha256'}],
+     allowed:['trim','sha256','base64-enc','lower','rot13']},
+    {id:'visual-gray',title:'9 · Visual: Monochrome',type:'image',par:1,
+     desc:'Recreate the target image. Pixel similarity of 99% or more passes.',
+     draw:(x,w,h)=>{const g=x.createLinearGradient(0,0,w,h);g.addColorStop(0,'#f59e0b');g.addColorStop(1,'#8b5cf6');
+       x.fillStyle=g;x.fillRect(0,0,w,h);x.fillStyle='#0ea5e9';x.beginPath();x.arc(w*0.68,h*0.38,52,0,7);x.fill();
+       x.fillStyle='#e11d48';x.fillRect(w*0.12,h*0.55,110,70);},
+     solution:[{id:'grayscale'}],
+     allowed:['grayscale','invert','blur','brightness','contrast','saturate','flip-h','rotate-90']},
+    {id:'visual-square',title:'10 · Visual: Square Pop',type:'image',par:2,
+     desc:'Square crop, then make the colors pop. 99% similarity passes.',
+     draw:(x,w,h)=>{x.fillStyle='#134e4a';x.fillRect(0,0,w,h);x.fillStyle='#facc15';
+       x.beginPath();x.arc(w/2,h/2,86,0,7);x.fill();x.fillStyle='#f472b6';
+       x.beginPath();x.arc(w/2,h/2,44,0,7);x.fill();},
+     solution:[{id:'crop-square'},{id:'saturate',param:'150'}],
+     allowed:['crop-square','saturate','grayscale','contrast','brightness','resize','border','round-corners']},
+  ];
+  let progress=store.get('trials',{});
+  let current=null,chain=[],targetText='',inputCanvas=null,targetCanvas=null;
+  mount.innerHTML=`<div id="levelGrid" class="grid" style="margin:22px 0"></div><div id="playArea"></div>`;
+  const stars=n=>'★★★'.slice(0,n)+'☆☆☆'.slice(0,3-n);
+  const renderLevels=()=>{
+    $('#levelGrid').innerHTML=LEVELS.map((l,i)=>`
+      <a class="card" href="#" data-level="${i}">
+        <span class="card-icon">${l.type==='image'?'🖼':'🧩'}</span>
+        <span class="card-body"><strong>${esc(l.title)}</strong><small>${esc(l.desc)}</small>
+        <small style="color:var(--accent)">${progress[l.id]?stars(progress[l.id])+' cleared':'not cleared'}</small></span>
+      </a>`).join('');
+    $$('#levelGrid [data-level]').forEach(a=>a.addEventListener('click',e=>{
+      e.preventDefault();openLevel(LEVELS[+a.dataset.level]);}));
+  };
+  const blocksOf=l=>l.type==='image'?window.wand.blocks.image:window.wand.blocks.text;
+  async function openLevel(level){
+    current=level;chain=[];
+    const area=$('#playArea');
+    if(level.type==='text'){
+      targetText=await window.wand.pipeline.runText(level.solution,level.input);
+      area.innerHTML=`
+      <h2>${esc(level.title)}</h2><p style="color:var(--muted)">${esc(level.desc)} Par: ${level.par} blocks.</p>
+      <div class="row"><div><label class="lbl">State one · Input</label><div class="out">${esc(level.input)}</div></div>
+      <div><label class="lbl">State two · Target</label><div class="out">${esc(targetText)}</div></div></div>
+      <div id="trialTools"></div>`;
+    }else{
+      inputCanvas=document.createElement('canvas');inputCanvas.width=360;inputCanvas.height=270;
+      level.draw(inputCanvas.getContext('2d'),360,270);
+      targetCanvas=await window.wand.pipeline.runImage(level.solution,inputCanvas);
+      area.innerHTML=`
+      <h2>${esc(level.title)}</h2><p style="color:var(--muted)">${esc(level.desc)} Par: ${level.par} blocks.</p>
+      <div class="row"><div><label class="lbl">State one · Input</label><br>
+        <img src="${inputCanvas.toDataURL()}" style="max-width:100%;border-radius:12px;border:1px solid var(--line)" alt="Trial input"></div>
+      <div><label class="lbl">State two · Target</label><br>
+        <img src="${targetCanvas.toDataURL()}" style="max-width:100%;border-radius:12px;border:1px solid var(--line)" alt="Trial target"></div></div>
+      <div id="trialTools"></div>`;
+    }
+    renderTools();
+    area.scrollIntoView({behavior:'smooth',block:'start'});
+  }
+  function renderTools(){
+    const level=current,blocks=blocksOf(level);
+    $('#trialTools').innerHTML=`
+    <label class="lbl" style="margin-top:18px">Your blocks</label>
+    <div class="btns">${level.allowed.map(id=>`<button class="btn" data-add="${id}">＋ ${esc(blocks[id].name)}</button>`).join('')}</div>
+    <div id="trialChain">${chain.length?chain.map((s,i)=>`
+      <div class="row" style="align-items:center;margin:7px 0;background:#171126;border:1px solid var(--line);border-radius:12px;padding:9px 12px">
+        <div style="flex:0 0 30px;font-weight:800;color:var(--accent)">${i+1}</div>
+        <div style="flex:2;min-width:140px"><strong>${esc(blocks[s.id].name)}</strong></div>
+        ${blocks[s.id].param?`<div style="flex:2;min-width:140px"><input type="text" data-param="${i}" value="${esc(s.param||blocks[s.id].param.def)}" placeholder="${esc(blocks[s.id].param.label)}"></div>`:''}
+        <div style="flex:0 0 auto"><button class="btn" data-del="${i}">✕</button></div>
+      </div>`).join(''):'<p style="color:var(--muted)">Stack some blocks…</p>'}</div>
+    <div class="btns"><button class="btn primary" id="trialCheck">▶ Run & check</button>
+    <button class="btn" id="trialHint">Hint</button></div>
+    <div id="trialResult"></div>`;
+    $$('#trialTools [data-add]').forEach(b=>b.addEventListener('click',()=>{
+      chain.push({id:b.dataset.add,param:blocks[b.dataset.add].param?.def||''});renderTools();}));
+    $$('#trialTools [data-del]').forEach(b=>b.addEventListener('click',()=>{
+      chain.splice(+b.dataset.del,1);renderTools();}));
+    $$('#trialTools [data-param]').forEach(inp=>inp.addEventListener('input',()=>{
+      chain[+inp.dataset.param].param=inp.value;}));
+    $('#trialHint').addEventListener('click',()=>{
+      $('#trialResult').innerHTML=`<p style="color:var(--muted)">Try starting with: <strong>${esc(blocks[current.solution[0].id].name)}</strong>. Full solution uses ${current.solution.length} block${current.solution.length>1?'s':''}.</p>`;});
+    $('#trialCheck').addEventListener('click',check);
+  }
+  function similarity(a,b){
+    const S=64,ca=document.createElement('canvas'),cb=document.createElement('canvas');
+    ca.width=ca.height=cb.width=cb.height=S;
+    ca.getContext('2d').drawImage(a,0,0,S,S);cb.getContext('2d').drawImage(b,0,0,S,S);
+    const da=ca.getContext('2d').getImageData(0,0,S,S).data,db=cb.getContext('2d').getImageData(0,0,S,S).data;
+    let diff=0;for(let i=0;i<da.length;i+=4)
+      diff+=Math.abs(da[i]-db[i])+Math.abs(da[i+1]-db[i+1])+Math.abs(da[i+2]-db[i+2]);
+    return Math.max(0,100-(diff/(S*S*3*255))*100);
+  }
+  async function check(){
+    const level=current,out=$('#trialResult');
+    try{
+      let pass=false,detail='';
+      if(level.type==='text'){
+        const result=await window.wand.pipeline.runText(chain,level.input);
+        pass=result===targetText;
+        detail=`<label class="lbl">Your output</label><div class="out">${esc(result)||'(empty)'}</div>`;
+      }else{
+        const result=await window.wand.pipeline.runImage(chain,inputCanvas);
+        const sim=similarity(result,targetCanvas);
+        pass=sim>=99;
+        detail=`<label class="lbl">Your output · ${sim.toFixed(2)}% similar</label><br>
+          <img src="${result.toDataURL()}" style="max-width:100%;border-radius:12px;border:1px solid var(--line)" alt="Your result">`;
+      }
+      if(pass){
+        const earned=chain.length<=level.par?3:chain.length<=level.par+1?2:1;
+        progress[level.id]=Math.max(progress[level.id]||0,earned);
+        store.set('trials',progress);renderLevels();
+        const recipe={mode:level.type,chain};
+        const link='/tools/pipeline-builder/#r='+window.wand.manifest.encodeRecipe(recipe);
+        out.innerHTML=`<div class="out" style="border-color:var(--green)"><span class="ok">🎉 Cleared! ${stars(earned)}</span>
+          ${chain.length} block${chain.length>1?'s':''} used (par ${level.par}).
+          <br><a href="${link}">Open this solution in the Pipeline Builder →</a> Save it there as your own micro-tool.</div>`+detail;
+      }else{
+        out.innerHTML=`<div class="out" style="border-color:var(--red)">Not yet — output doesn't match state two. Adjust the stack and run again.</div>`+detail;
+      }
+    }catch(e){out.innerHTML=`<p class="err">Block failed: ${esc(e.message)}</p>`;}
+  }
+  renderLevels();
+};
+PAGES['community']=()=>{
+  const mount=$('#communityApp');if(!mount)return;
+  const SEED=[
+    {manifestVersion:1,name:'🧹 List Cleaner',author:'wandtools',description:'Trim, dedupe and sort any list.',tags:['text','cleanup'],inputType:'text',outputType:'text',
+     blocks:[{id:'trim'},{id:'remove-empty'},{id:'dedupe'},{id:'sort-az'}]},
+    {manifestVersion:1,name:'📧 Email Harvester',author:'wandtools',description:'Extract unique sorted emails from messy text.',tags:['text','extract'],inputType:'text',outputType:'text',
+     blocks:[{id:'extract-emails'},{id:'lower'},{id:'dedupe'},{id:'sort-az'}]},
+    {manifestVersion:1,name:'🛍 Product Shot Prep',author:'wandtools',description:'Remove a solid backdrop, resize, add a white border.',tags:['image','ecommerce'],inputType:'image',outputType:'image',
+     blocks:[{id:'bg-remove-solid',param:'42'},{id:'resize',param:'1200'},{id:'border',param:'24 | #ffffff'}]},
+    {manifestVersion:1,name:'🧑 Portrait Cutout',author:'wandtools',description:'AI portrait background removal, then resize for web.',tags:['image','ai','去背'],inputType:'image',outputType:'image',
+     blocks:[{id:'bg-remove-ai'},{id:'resize',param:'1200'}]},
+    {manifestVersion:1,name:'🔗 Slug List Maker',author:'wandtools',description:'Titles in, clean unique slugs out.',tags:['text','seo'],inputType:'text',outputType:'text',
+     blocks:[{id:'trim'},{id:'remove-empty'},{id:'slug-lines'},{id:'dedupe'}]},
+  ];
+  const mine=store.get('recipes',[]).map(r=>({manifestVersion:1,name:'★ '+r.name,author:'you (this browser)',
+    description:'Your saved pipeline recipe.',tags:[r.mode],inputType:r.mode,outputType:r.mode,blocks:r.chain}));
+  let imported=null;
+  const m=location.hash.match(/#tool=([\w-]+)/);
+  if(m){try{imported=window.wand.manifest.decodeRecipe(m[1]);}catch{}}
+  const all=[...(imported&&!window.wand.manifest.validate(imported).length?[imported]:[]),...mine,...SEED];
+  const forkLink=t=>'/tools/pipeline-builder/#r='+window.wand.manifest.encodeRecipe({mode:t.inputType,chain:t.blocks});
+  mount.innerHTML=`
+  <div class="hero-search" style="margin:20px 0"><input id="hubSearch" type="search" placeholder="Search micro-tools by name or tag…" aria-label="Search micro-tools"></div>
+  <div class="grid" id="hubGrid"></div>
+  <section class="tool-box" style="margin-top:34px">
+    <h2 style="margin-top:0">Publish a micro-tool</h2>
+    <p style="color:var(--muted)">Build a pipeline in the <a href="/tools/pipeline-builder/">Pipeline Builder</a>, save it, then publish it here as a shareable link. The manifest travels inside the link — anyone opening it can fork your tool. Cloud accounts and a public index are the next phase.</p>
+    <div class="row">
+      <div><label class="lbl">Tool name</label><input type="text" id="pubName" placeholder="My Handy Tool"></div>
+      <div><label class="lbl">Author</label><input type="text" id="pubAuthor" placeholder="your name"></div>
+      <div><label class="lbl">Tags (comma separated)</label><input type="text" id="pubTags" placeholder="text, seo"></div>
+    </div>
+    <label class="lbl" style="margin-top:12px">Description</label>
+    <input type="text" id="pubDesc" placeholder="What does it do?">
+    <label class="lbl" style="margin-top:12px">Based on saved recipe</label>
+    <select id="pubRecipe">${store.get('recipes',[]).map((r,i)=>`<option value="${i}">${esc(r.name)} (${r.mode}, ${r.chain.length} blocks)</option>`).join('')||'<option value="">— no saved recipes yet —</option>'}</select>
+    <div class="btns"><button class="btn primary" id="pubBtn">Publish & copy link</button></div>
+    <p class="err" id="pubErr"></p>
+    <div class="out" id="pubOut" hidden></div>
+  </section>`;
+  const render=q=>{
+    const query=(q||'').toLowerCase();
+    const list=all.filter(t=>!query||(t.name+' '+t.description+' '+(t.tags||[]).join(' ')).toLowerCase().includes(query));
+    $('#hubGrid').innerHTML=list.map(t=>`
+      <div class="card" style="cursor:default">
+        <span class="card-icon">${t.inputType==='image'?'🖼':'🧩'}</span>
+        <span class="card-body" style="padding-right:0"><strong>${esc(t.name)}</strong>
+        <small>${esc(t.description||'')}</small>
+        <small>by ${esc(t.author||'anonymous')} · ${t.blocks.length} blocks · ${(t.tags||[]).map(x=>'#'+esc(x)).join(' ')}</small>
+        <small style="color:var(--muted)">${t.blocks.map(b=>esc((window.wand.blocks[t.inputType][b.id]||{}).name||b.id)).join(' → ')}</small>
+        <span style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap">
+          <a class="btn" style="padding:7px 13px" href="${forkLink(t)}">🍴 Fork & run</a>
+          <button class="btn" style="padding:7px 13px" data-share="${esc(window.wand.manifest.encodeRecipe(t))}">🔗 Share</button>
+        </span></span>
+      </div>`).join('')||'<p class="empty">No micro-tools match.</p>';
+    $$('#hubGrid [data-share]').forEach(b=>b.addEventListener('click',()=>
+      copyText(location.origin+'/community/#tool='+b.dataset.share)));
+  };
+  $('#hubSearch').addEventListener('input',e=>render(e.target.value));
+  render('');
+  $('#pubBtn').addEventListener('click',()=>{
+    const recipes=store.get('recipes',[]),idx=$('#pubRecipe').value;
+    const err=$('#pubErr');err.textContent='';
+    if(idx===''||!recipes[+idx]){err.textContent='Save a recipe in the Pipeline Builder first.';return;}
+    const r=recipes[+idx];
+    const manifest={manifestVersion:1,name:$('#pubName').value.trim()||r.name,
+      author:$('#pubAuthor').value.trim()||'anonymous',description:$('#pubDesc').value.trim(),
+      tags:$('#pubTags').value.split(',').map(s=>s.trim()).filter(Boolean),
+      inputType:r.mode,outputType:r.mode,blocks:r.chain};
+    const errors=window.wand.manifest.validate(manifest);
+    if(errors.length){err.textContent='Invalid manifest: '+errors.join('; ');return;}
+    const link=location.origin+'/community/#tool='+window.wand.manifest.encodeRecipe(manifest);
+    const out=$('#pubOut');out.hidden=false;
+    out.textContent=link+'\n\nManifest:\n'+JSON.stringify(manifest,null,2);
+    copyText(link);toast('Published link copied 🔗');
+  });
+};
+PAGES['sdk']=()=>{
+  const mount=$('#sdkApp');if(!mount)return;
+  const textBlocks=Object.entries(window.wand.blocks.text);
+  const imgBlocks=Object.entries(window.wand.blocks.image);
+  mount.innerHTML=`
+  <section class="tool-about">
+  <h2>Install</h2>
+  <p>One script tag. No build step, no dependencies, ~11 KB.</p>
+  <div class="out">&lt;script src="https://wandtools.com/assets/wand-sdk.js"&gt;&lt;/script&gt;</div>
+  <div class="btns"><a class="btn primary" href="/assets/wand-sdk.js" download>⬇ Download wand-sdk.js (v${window.wand.version}, MIT)</a></div>
+  <h2>Run a pipeline</h2>
+  <div class="out">const clean = await wand.pipeline.runText(
+  [{id:'trim'}, {id:'dedupe'}, {id:'sort-az'}],
+  messyList
+);
+
+const cutout = await wand.pipeline.runImage(
+  [{id:'bg-remove-ai'}, {id:'resize', param:'1200'}],
+  canvasElement
+);</div>
+  <h2>Blocks</h2>
+  <p><strong>${textBlocks.length} text blocks:</strong> ${textBlocks.map(([id])=>`<code>${id}</code>`).join(' · ')}</p>
+  <p><strong>${imgBlocks.length} image blocks:</strong> ${imgBlocks.map(([id])=>`<code>${id}</code>`).join(' · ')}</p>
+  <p>Each block is <code>{ name, param?, fn(input, param) }</code>. Text blocks take and return strings; image blocks take and return a canvas. Some are async (hashing, AI) — always <code>await</code>.</p>
+  <h2>Manifest — publishable micro-tools</h2>
+  <div class="out">{
+  "manifestVersion": 1,
+  "name": "Email Harvester",
+  "author": "you",
+  "description": "Extract unique sorted emails",
+  "tags": ["text", "extract"],
+  "inputType": "text",
+  "outputType": "text",
+  "blocks": [
+    {"id": "extract-emails"},
+    {"id": "lower"},
+    {"id": "dedupe"},
+    {"id": "sort-az"}
+  ]
+}</div>
+  <p>Validate with <code>wand.manifest.validate(m)</code> (returns a list of errors). Because every tool speaks the same manifest, tools compose: one author's output block can feed another's pipeline.</p>
+  <h2>Sandboxed custom code</h2>
+  <div class="out">const out = await wand.sandbox.runCode(
+  'return input.split("\\n").filter(l =&gt; l.includes("@")).join("\\n");',
+  inputText
+);</div>
+  <p>Custom code runs in a Web Worker with <code>fetch</code>, <code>XMLHttpRequest</code>, <code>WebSocket</code> and <code>importScripts</code> removed, no DOM and no storage access, and a hard timeout. That is the trust model for community tools: strangers' code cannot phone home with your data.</p>
+  <h2>Licensing</h2>
+  <p><strong>wand-sdk is MIT.</strong> Use it in commercial products, fork it, embed it — attribution only. The wandtools.com platform itself (Workbench, Trials, Community) is source-available under a copyleft/source-available license so the community platform cannot be cloned wholesale by a cloud giant, while individual developers can still read, modify and self-host it. Details in the repository.</p>
+  <h2>Roadmap</h2>
+  <p>Now: SDK, Trials, link-based Community publishing. Next: accounts + cloud sync, a public searchable index with per-tool SEO pages, verified-safe badges, fork counts and creator profiles.</p>
+  </section>`;
+};
+
 /* ---------- dispatch ---------- */
+const page=document.body.dataset.page;
+if(page&&PAGES[page]){try{PAGES[page]();}catch(e){console.error(e);}}
 if(slug&&IMPL[slug]){try{IMPL[slug]();}catch(e){box.innerHTML='<p class="err">This tool failed to start: '+esc(e.message)+'</p>';}}
