@@ -86,6 +86,7 @@ ${noindex ? '<meta name="robots" content="noindex,follow">' : ''}
 <meta name="theme-color" content="#14101f">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="manifest" href="/manifest.webmanifest">
+<script>try{var t=localStorage.getItem('wand-theme');if(t==='light'||t==='dark')document.documentElement.dataset.theme=t}catch(e){}</script>
 <link rel="stylesheet" href="/assets/style.css">
 ${ld ? `<script type="application/ld+json">${JSON.stringify(ld)}</script>` : ''}
 </head>`;
@@ -103,8 +104,10 @@ function header(active='') {
 <nav class="topnav" aria-label="Main">
 ${nav.map(([id, href, label]) => `<a href="${href}"${active === id ? ' class="on" aria-current="page"' : ''}>${label}</a>`).join('\n')}
 <span class="badge badge-safe" id="offlineBadge" title="Runs locally in your browser">● Local</span>
+<button class="kbd-btn theme-btn" id="themeBtn" type="button" aria-label="Toggle theme">◐</button>
 <button class="kbd-btn" id="paletteBtn" type="button" aria-label="Search tools">⌕ <kbd>Ctrl K</kbd></button>
 </nav>
+<nav class="mobilenav" aria-label="Sections">${nav.map(([id,href,label])=>`<a href="${href}"${active===id?' class="on" aria-current="page"':''}>${label}</a>`).join('')}</nav>
 </header>`;
 }
 
@@ -164,11 +167,11 @@ ${header('workbench')}
   <div class="row">
     <div>
       <label class="lbl" for="demoIn">Input (runs locally as you type)</label>
-      <textarea id="demoIn" style="min-height:92px" spellcheck="false"></textarea>
+      <textarea id="demoIn" style="min-height:122px" spellcheck="false"></textarea>
     </div>
     <div>
       <label class="lbl" id="demoOutLbl">Output</label>
-      <div class="out" id="demoOut" style="min-height:92px"></div>
+      <div class="out" id="demoOut" style="min-height:122px"></div>
     </div>
   </div>
   <div class="demo-foot">
@@ -343,7 +346,7 @@ await copyFile(path.join(root, 'public', 'assets', 'wand-sdk.js'), path.join(pkg
 await copyFile(path.join(root, 'LICENSE-sdk'), path.join(pkgDir, 'LICENSE'));
 
 // Generate offline-first PWA Service Worker
-const swCache = `wandtools-v4-${TODAY}`;
+const swCache = `wandtools-v5-${TODAY}`;
 const swUrls = ['/', '/trials/', '/community/', '/sdk/', '/tools/pipeline-builder/', '/assets/style.css', '/assets/wand-sdk.js', '/assets/app.js', '/favicon.svg', '/manifest.webmanifest'];
 await writeFile(path.join(dist, 'sw.js'), `const CACHE = ${JSON.stringify(swCache)};
 const CORE = ${JSON.stringify(swUrls)};

@@ -25,6 +25,13 @@ const store={get(k,d){try{return JSON.parse(localStorage.getItem('wand:'+k))??d}
   }
 })();
 
+/* ---------- theme toggle (auto follows OS, manual override persisted) ---------- */
+(function(){const btn=$('#themeBtn');if(!btn)return;const mq=matchMedia('(prefers-color-scheme: light)');
+const eff=()=>document.documentElement.dataset.theme||(mq.matches?'light':'dark');
+const paint=()=>{const t=eff();btn.textContent=t==='light'?'☾':'☀';btn.title=t==='light'?'Switch to dark theme':'Switch to light theme';btn.setAttribute('aria-label',btn.title);const m=document.querySelector('meta[name="theme-color"]');if(m)m.content=t==='light'?'#f6f5fb':'#14101f';};
+btn.addEventListener('click',()=>{const n=eff()==='light'?'dark':'light';document.documentElement.dataset.theme=n;try{localStorage.setItem('wand-theme',n)}catch{}paint();});
+if(mq.addEventListener)mq.addEventListener('change',paint);paint();})();
+
 let __sdkSourceCache=null;
 async function exportStandaloneMicroApp(manifest){
   if(!__sdkSourceCache){
@@ -419,7 +426,7 @@ IMPL['qr-generator']=()=>{
     <button class="btn" id="qrCopySvg">Copy SVG</button>
   </div>
   <p class="err" id="qrErr"></p>
-  <div id="qrPreview" style="margin-top:14px;display:flex;justify-content:center;padding:18px;background:#120d20;border:1px solid var(--line);border-radius:14px"></div>`;
+  <div id="qrPreview" style="margin-top:14px;display:flex;justify-content:center;padding:18px;background:var(--well);border:1px solid var(--line);border-radius:14px"></div>`;
   let lastSvg='';
   const paint=()=>{
     $('#qrErr').textContent='';
@@ -1491,7 +1498,7 @@ IMPL['background-remover']=()=>{
       <div class="narrow" id="bgColorWrap" hidden><label class="lbl">Color</label><input type="color" id="bgColor" value="#f5c542"></div>
     </div>
     <p id="status" style="color:var(--muted)">Processing…</p>
-    <canvas id="result" width="${W}" height="${H}" style="max-width:100%;border-radius:12px;border:1px solid var(--line);background:repeating-conic-gradient(#3a3157 0% 25%,#241c40 0% 50%) 0 0/22px 22px"></canvas>
+    <canvas id="result" width="${W}" height="${H}" style="max-width:100%;border-radius:12px;border:1px solid var(--line);background:repeating-conic-gradient(var(--chk1) 0% 25%,var(--chk2) 0% 50%) 0 0/22px 22px"></canvas>
     <div class="btns"><button class="btn primary" id="dl" disabled>Download PNG</button>
     <button class="btn" id="rerun">Re-run</button></div>
     <p style="color:var(--muted)">AI mode runs a segmentation model in your browser (first use downloads the model, ~a few MB; your photo is never uploaded). It works best on people. For product shots on a plain backdrop, solid-background mode is instant and exact.</p>`;
@@ -1718,7 +1725,15 @@ IMPL['pipeline-builder']=()=>{
       ['📐 Image → Metadata JSON (Cross-Modal)',[{id:'resize',param:'1200'},{id:'img-info'},{id:'json-format'}],[]],
     ],
   };
-  let mode='text',chain=[],controls=[],ctrlState={},imgFiles=[],imgCanvases=[],awaitingApproval=false;
+  let mode='text',chain=[],controls=[],ctrlState={},imgFiles=[],imgCanvases=[],awaitingApproval=false,blockCat='All';
+  const CAT_OF=id=>{if(id==='custom-js')return'Script';
+    if(/^(trim|remove-empty|dedupe|sort-az|sort-za|reverse-lines|upper|lower|title|slug-lines|strip-invisible|reverse-text|find-replace|prefix-suffix|word-count|grep)$/.test(id))return'Text';
+    if(/^(base64|url-|gzip|gunzip|aes|sha256|hmac|rot13|html-escape)/.test(id))return'Encode & Crypto';
+    if(/^(json|yaml|sql|jwt)/.test(id))return'Data';if(/^extract-/.test(id))return'Extract';
+    if(id==='text-to-qr'||id==='img-info')return'Convert';
+    if(/^(resize|crop-square|rotate-90|flip-h|border|round-corners)$/.test(id))return'Transform';
+    if(/^(grayscale|invert|blur|brightness|contrast|saturate)$/.test(id))return'Adjust';
+    if(/^(bg-remove|watermark)/.test(id))return'Cutout & Brand';return'Other';};
   box.innerHTML=`
   <div class="btns" role="tablist">
     <button class="btn primary" id="modeText">🧱 Text → Pipeline</button>
@@ -1730,6 +1745,7 @@ IMPL['pipeline-builder']=()=>{
     <p>Inspect the code block(s) below before running. Execution happens inside a network-blocked, null-origin <code>&lt;iframe sandbox="allow-scripts"&gt;</code> with a 2.5s timeout.</p>
     <button type="button" class="btn primary" id="approveCodeBtn">▶ Approve &amp; run in sandbox</button>
   </div>
+  <label class="lbl">Start from an example</label>
   <div id="presetRow" class="btns"></div>
   <div id="textIn">
     <label class="lbl">Input text</label>
@@ -1744,7 +1760,7 @@ Apple </textarea>
     <div class="drop" id="pipeDrop">Drop one or multiple images, or click to choose<br><small>Batch-processed locally — never uploaded · Download all as ZIP</small></div>
     <input type="file" id="pipeFile" accept="image/*" multiple hidden>
   </div>
-  <details style="margin:14px 0;background:#171126;border:1px solid var(--line);border-radius:12px;padding:12px 14px" id="ctrlDesigner">
+  <details style="margin:14px 0;background:var(--field);border:1px solid var(--line);border-radius:12px;padding:12px 14px" id="ctrlDesigner">
     <summary style="cursor:pointer;font-weight:700;color:var(--text)">🎛 Declarative UI Controls (<span id="ctrlCount">0</span>) — bind safely to <code>params.&lt;key&gt;</code> in Custom JS</summary>
     <div class="row" style="margin-top:12px">
       <div class="narrow"><label class="lbl">Key</label><input type="text" id="cKey" placeholder="prefix"></div>
@@ -1755,8 +1771,8 @@ Apple </textarea>
     </div>
     <div id="ctrlLiveWrap" style="margin-top:12px"></div>
   </details>
-  <label class="lbl" style="margin-top:14px">Add next primitive block <span id="pipeTypeBadge" class="badge">Current type: text</span></label>
-  <div id="palette" class="btns"></div>
+  <label class="lbl" style="margin-top:14px">Add next block <span id="pipeTypeBadge" class="badge">Current type: text</span></label>
+  <div class="block-picker"><div class="block-picker-head"><div class="chips" id="blockCats"></div><input type="search" id="blockFilter" placeholder="Filter blocks…" aria-label="Filter blocks"></div><div id="blockPalette" class="block-grid"></div></div>
   <label class="lbl">Your pipeline (runs top → bottom)</label>
   <div id="chain"></div>
   <p class="err" id="pipeErr"></p>
@@ -1807,7 +1823,7 @@ Apple </textarea>
         :c.type==='range'
         ?`<label class="lbl">${esc(c.label)}: <span data-prval="${esc(c.key)}">${esc(val)}</span></label><input type="range" data-pctrl="${esc(c.key)}" min="${c.min??0}" max="${c.max??100}" value="${esc(val)}">`
         :`<label class="lbl">${esc(c.label)} (<code>params.${esc(c.key)}</code>)</label><input type="${c.type==='number'?'number':'text'}" data-pctrl="${esc(c.key)}" value="${esc(val??'')}">`;
-      return `<div style="background:#120d20;border:1px solid var(--line);border-radius:10px;padding:10px;display:flex;gap:8px;align-items:center"><div style="flex:1">${inputHtml}</div><button type="button" class="btn" data-del-ctrl="${i}" style="padding:5px 9px" aria-label="Remove control">✕</button></div>`;
+      return `<div style="background:var(--well);border:1px solid var(--line);border-radius:10px;padding:10px;display:flex;gap:8px;align-items:center"><div style="flex:1">${inputHtml}</div><button type="button" class="btn" data-del-ctrl="${i}" style="padding:5px 9px" aria-label="Remove control">✕</button></div>`;
     }).join('')}</div>`;
     $$('#ctrlLiveWrap [data-del-ctrl]').forEach(b=>b.addEventListener('click',()=>{
       const removed=controls.splice(+b.dataset.delCtrl,1)[0];
@@ -1843,7 +1859,7 @@ Apple </textarea>
   });
 
   const renderPresets=()=>{
-    $('#presetRow').innerHTML=PRESETS[mode].map(([name],i)=>`<button class="btn" data-preset="${i}">${name}</button>`).join('');
+    $('#presetRow').innerHTML=PRESETS[mode].map(([name],i)=>`<button class="btn btn-sm" data-preset="${i}">${name}</button>`).join('');
     $$('#presetRow [data-preset]').forEach(b=>b.addEventListener('click',()=>{
       awaitingApproval=false;$('#trustBanner').hidden=true;
       const [,steps,ctrls]=PRESETS[mode][+b.dataset.preset];
@@ -1858,9 +1874,17 @@ Apple </textarea>
     const tail=currentTailType();
     $('#pipeTypeBadge').textContent='Next input type: '+tail;
     const reg=registryForType(tail);
-    $('#palette').innerHTML=Object.entries(reg).map(([id,b])=>
-      `<button class="btn" data-add="${id}">＋ ${esc(b.name)}</button>`).join('');
-    $$('#palette [data-add]').forEach(b=>b.addEventListener('click',()=>{
+    const entries=Object.entries(reg);
+    const cats=['All',...new Set(entries.map(([id])=>CAT_OF(id)))];
+    if(!cats.includes(blockCat))blockCat='All';
+    const q=$('#blockFilter').value.trim().toLowerCase();
+    const counts={All:entries.length};
+    entries.forEach(([id])=>{const c=CAT_OF(id);counts[c]=(counts[c]||0)+1;});
+    $('#blockCats').innerHTML=cats.map(c=>`<button type="button" class="chip ${c===blockCat?'on':''}" data-bcat="${esc(c)}">${esc(c)}<span class="chip-n">${counts[c]}</span></button>`).join('');
+    const shown=entries.filter(([id,b])=>(blockCat==='All'||CAT_OF(id)===blockCat)&&(!q||(b.name+' '+id).toLowerCase().includes(q)));
+    $('#blockPalette').innerHTML=shown.length?shown.map(([id,b])=>`<button class="btn btn-sm" data-add="${id}">＋ ${esc(b.name)}</button>`).join(''):'<small style="color:var(--muted)">No blocks match.</small>';
+    $$('#blockCats [data-bcat]').forEach(c=>c.addEventListener('click',()=>{blockCat=c.dataset.bcat;renderPalette();}));
+    $$('#blockPalette [data-add]').forEach(b=>b.addEventListener('click',()=>{
       awaitingApproval=false;$('#trustBanner').hidden=true;
       const def=reg[b.dataset.add];
       chain.push({id:b.dataset.add,param:def.param?.def||''});
@@ -1877,7 +1901,7 @@ Apple </textarea>
       const paramField=b.param?(b.multiline
         ?`<div style="flex:1 0 100%;margin-top:8px"><textarea class="code-editor" data-param="${i}" spellcheck="false" aria-label="${esc(b.param.label)}" placeholder="${esc(b.param.label)}">${esc(step.param)}</textarea><small style="color:var(--muted)">Available inside sandbox: <code>input</code>, <code>params</code>, <code>await wand.run(id, text, param)</code>, <code>await wand.pipe(steps, text)</code></small></div>`
         :`<div style="flex:2;min-width:150px"><input type="text" data-param="${i}" value="${esc(step.param)}" aria-label="${esc(b.param.label)}" placeholder="${esc(b.param.label)}"></div>`):'';
-      return `<div class="row" style="align-items:center;margin:7px 0;background:#171126;border:1px solid var(--line);border-radius:12px;padding:9px 12px">
+      return `<div class="row" style="align-items:center;margin:7px 0;background:var(--field);border:1px solid var(--line);border-radius:12px;padding:9px 12px">
         <div style="flex:0 0 30px;font-weight:800;color:var(--accent)">${i+1}</div>
         <div style="flex:2;min-width:140px"><strong>${esc(b.name)}</strong>${step.id==='custom-js'?' <span class="badge badge-sandbox">Sandboxed</span>':''}${outTag}</div>
         ${b.multiline?'':paramField}
@@ -1915,7 +1939,7 @@ Apple </textarea>
         if(res.type==='image'){
           finalCanvases=[{name:'wand-output',canvas:res.data}];
           $('#imgOutOpts').hidden=false;$('#pipeDownload').hidden=false;$('#pipeCopy').hidden=true;$('#pipeZip').hidden=true;
-          $('#pipeOutWrap').innerHTML=`<img src="${res.data.toDataURL('image/png')}" style="max-width:100%;border-radius:12px;border:1px solid var(--line);background:repeating-conic-gradient(#3a3157 0% 25%,#241c40 0% 50%) 0 0/20px 20px" alt="Cross-modal pipeline image"><p style="color:var(--muted)">Cross-modal output: ${res.data.width} × ${res.data.height}px</p>`;
+          $('#pipeOutWrap').innerHTML=`<img src="${res.data.toDataURL('image/png')}" style="max-width:100%;border-radius:12px;border:1px solid var(--line);background:repeating-conic-gradient(var(--chk1) 0% 25%,var(--chk2) 0% 50%) 0 0/20px 20px" alt="Cross-modal pipeline image"><p style="color:var(--muted)">Cross-modal output: ${res.data.width} × ${res.data.height}px</p>`;
         }else{
           $('#imgOutOpts').hidden=true;$('#pipeDownload').hidden=true;$('#pipeCopy').hidden=false;$('#pipeZip').hidden=true;
           $('#pipeOutWrap').innerHTML='<div class="out" id="pipeOut"></div>';
@@ -1945,9 +1969,9 @@ Apple </textarea>
         $('#pipeZip').hidden=finalCanvases.length<2;
         if(finalCanvases.length===1){
           const c=finalCanvases[0].canvas;
-          $('#pipeOutWrap').innerHTML=`<img src="${c.toDataURL('image/png')}" style="max-width:100%;border-radius:12px;border:1px solid var(--line);background:repeating-conic-gradient(#3a3157 0% 25%,#241c40 0% 50%) 0 0/22px 22px" alt="Pipeline result"><p style="color:var(--muted)">${c.width} × ${c.height}px</p>`;
+          $('#pipeOutWrap').innerHTML=`<img src="${c.toDataURL('image/png')}" style="max-width:100%;border-radius:12px;border:1px solid var(--line);background:repeating-conic-gradient(var(--chk1) 0% 25%,var(--chk2) 0% 50%) 0 0/22px 22px" alt="Pipeline result"><p style="color:var(--muted)">${c.width} × ${c.height}px</p>`;
         }else{
-          $('#pipeOutWrap').innerHTML=`<p style="color:var(--muted);margin-top:0">Batch complete: <strong>${finalCanvases.length} images</strong> processed locally.</p><div style="display:flex;gap:10px;flex-wrap:wrap">${finalCanvases.map(x=>`<figure style="margin:0;text-align:center"><img src="${x.canvas.toDataURL('image/png')}" style="max-width:150px;max-height:120px;border-radius:8px;border:1px solid var(--line);background:repeating-conic-gradient(#3a3157 0% 25%,#241c40 0% 50%) 0 0/16px 16px" alt="${esc(x.name)}"><figcaption style="color:var(--muted);font-size:12px">${esc(x.name)} (${x.canvas.width}×${x.canvas.height})</figcaption></figure>`).join('')}</div>`;
+          $('#pipeOutWrap').innerHTML=`<p style="color:var(--muted);margin-top:0">Batch complete: <strong>${finalCanvases.length} images</strong> processed locally.</p><div style="display:flex;gap:10px;flex-wrap:wrap">${finalCanvases.map(x=>`<figure style="margin:0;text-align:center"><img src="${x.canvas.toDataURL('image/png')}" style="max-width:150px;max-height:120px;border-radius:8px;border:1px solid var(--line);background:repeating-conic-gradient(var(--chk1) 0% 25%,var(--chk2) 0% 50%) 0 0/16px 16px" alt="${esc(x.name)}"><figcaption style="color:var(--muted);font-size:12px">${esc(x.name)} (${x.canvas.width}×${x.canvas.height})</figcaption></figure>`).join('')}</div>`;
         }
       }
     }catch(e){if(my===runSeq)err.textContent='Block failed: '+e.message;}
@@ -1966,6 +1990,7 @@ Apple </textarea>
   $('#modeText').addEventListener('click',()=>setMode('text'));
   $('#modeImage').addEventListener('click',()=>setMode('image'));
   $('#pipeIn').addEventListener('input',run);
+  $('#blockFilter').addEventListener('input',renderPalette);
 
   const drop=$('#pipeDrop'),fileIn=$('#pipeFile');
   drop.addEventListener('click',()=>fileIn.click());
@@ -2166,7 +2191,7 @@ PAGES['trials']=()=>{
      hint:'Split lines, drop index 0 with .slice(1), and replace "," with ": " prefixed by "- ".'},
   ];
   let progress=store.get('trials',{});
-  let current=null,chain=[],targetText='',inputCanvas=null,targetCanvas=null;
+  let current=null,chain=[],targetText='',inputCanvas=null,targetCanvas=null,trialFilter='all';
   const todayStr=new Date().toISOString().slice(0,10);
   const dailySeed=[...todayStr].reduce((a,c)=>a*31+c.charCodeAt(0),7);
   const dailyLevel=LEVELS[Math.abs(dailySeed)%LEVELS.length];
@@ -2179,6 +2204,7 @@ PAGES['trials']=()=>{
     <p style="color:var(--muted);margin:8px 0 0">${esc(dailyLevel.desc)}</p>
   </div>
   <div id="trialStats" class="stats" style="margin:18px 0"></div>
+  <div class="chips" id="trialFilter"><button type="button" class="chip on" data-tf="all">All</button><button type="button" class="chip" data-tf="text">Text</button><button type="button" class="chip" data-tf="image">Image</button><button type="button" class="chip" data-tf="script">JS Golf</button></div>
   <div id="levelGrid" class="grid" style="margin:18px 0"></div>
   <div id="playArea"></div>
   <section class="tool-box" style="margin-top:34px">
@@ -2203,6 +2229,9 @@ PAGES['trials']=()=>{
     <div class="out" id="cpLinkOut" hidden></div>
   </section>`;
   $('#playDailyBtn').addEventListener('click',()=>openLevel(dailyLevel));
+  $$('#trialFilter [data-tf]').forEach(ch=>ch.addEventListener('click',()=>{
+    $$('#trialFilter [data-tf]').forEach(x=>x.classList.remove('on'));ch.classList.add('on');trialFilter=ch.dataset.tf;renderLevels();
+  }));
   const buildCustomPuzzle=()=>{
     const title=$('#cpTitle').value.trim()||'Custom Community Puzzle';
     const type=$('#cpType').value;
@@ -2239,11 +2268,11 @@ PAGES['trials']=()=>{
   };
   const renderLevels=()=>{
     renderStats();
-    $('#levelGrid').innerHTML=LEVELS.map((l,i)=>`
+    $('#levelGrid').innerHTML=LEVELS.map((l,i)=>({l,i})).filter(x=>trialFilter==='all'||x.l.type===trialFilter).map(({l,i})=>`
       <a class="card" href="#" data-level="${i}">
         <span class="card-icon">${l.type==='image'?'🖼':l.type==='script'?'⌨':'🧩'}</span>
         <span class="card-body"><strong>${esc(l.title)}</strong><small>${esc(l.desc)}</small>
-        <small style="color:var(--accent)">${progress[l.id]?stars(progress[l.id])+' cleared':(l.type==='script'?`JS Golf · par ≤${l.parChars} chars`:`Par ${l.par} blocks`)}</small></span>
+        <small style="color:var(--accent)">${progress[l.id]?stars(progress[l.id])+' cleared':(l.type==='script'?`JS Golf · par ≤${l.parChars} chars`:`Par ${l.par} block${l.par===1?'':'s'}`)}</small></span>
       </a>`).join('');
     $$('#levelGrid [data-level]').forEach(a=>a.addEventListener('click',e=>{
       e.preventDefault();openLevel(LEVELS[+a.dataset.level]);}));
@@ -2282,7 +2311,7 @@ PAGES['trials']=()=>{
     if(level.type==='text'){
       targetText=level.target!==undefined?level.target:await window.wand.pipeline.runText(level.solution,level.input);
       area.innerHTML=`
-      <h2>${esc(level.title)}</h2><p style="color:var(--muted)">${esc(level.desc)} Par: ${level.par} blocks.</p>
+      <h2>${esc(level.title)}</h2><p style="color:var(--muted)">${esc(level.desc)} Par: ${level.par} block${level.par===1?'':'s'}.</p>
       <div class="row"><div><label class="lbl">State one · Input</label><div class="out">${esc(level.input)}</div></div>
       <div><label class="lbl">State two · Target</label><div class="out">${esc(targetText)}</div></div></div>
       <div id="trialTools"></div>`;
@@ -2291,7 +2320,7 @@ PAGES['trials']=()=>{
       level.draw(inputCanvas.getContext('2d'),360,270);
       targetCanvas=await window.wand.pipeline.runImage(level.solution,inputCanvas);
       area.innerHTML=`
-      <h2>${esc(level.title)}</h2><p style="color:var(--muted)">${esc(level.desc)} Par: ${level.par} blocks.</p>
+      <h2>${esc(level.title)}</h2><p style="color:var(--muted)">${esc(level.desc)} Par: ${level.par} block${level.par===1?'':'s'}.</p>
       <div class="row"><div><label class="lbl">State one · Input</label><br>
         <img src="${inputCanvas.toDataURL()}" style="max-width:100%;border-radius:12px;border:1px solid var(--line)" alt="Trial input"></div>
       <div><label class="lbl">State two · Target</label><br>
@@ -2307,7 +2336,7 @@ PAGES['trials']=()=>{
     <label class="lbl" style="margin-top:18px">Your blocks</label>
     <div class="btns">${level.allowed.map(id=>`<button class="btn" data-add="${id}">＋ ${esc(blocks[id].name)}</button>`).join('')}</div>
     <div id="trialChain">${chain.length?chain.map((s,i)=>`
-      <div class="row" style="align-items:center;margin:7px 0;background:#171126;border:1px solid var(--line);border-radius:12px;padding:9px 12px">
+      <div class="row" style="align-items:center;margin:7px 0;background:var(--field);border:1px solid var(--line);border-radius:12px;padding:9px 12px">
         <div style="flex:0 0 30px;font-weight:800;color:var(--accent)">${i+1}</div>
         <div style="flex:2;min-width:140px"><strong>${esc(blocks[s.id].name)}</strong></div>
         ${blocks[s.id].param?`<div style="flex:2;min-width:140px"><input type="text" data-param="${i}" value="${esc(s.param||blocks[s.id].param.def)}" placeholder="${esc(blocks[s.id].param.label)}"></div>`:''}
@@ -2598,23 +2627,17 @@ PAGES['community']=()=>{
         ?t.blocks.map(b=>esc((window.wand.blocks[t.inputType==='image'?'image':'text'][b.id]||{}).name||b.id)).join(' → ')
         :`Sandboxed JS${(t.controls||[]).length?` · ${t.controls.length} UI controls`:''}`;
       return `
-      <div class="card" style="cursor:default">
-        <span class="card-icon">${t.inputType==='image'?'🖼':isJs?'🔒':'🧩'}</span>
-        <span class="card-body" style="padding-right:0">
-          <strong>${esc(t.name)}</strong>
-          <small>${esc(t.description||'')}</small>
-          <div class="pill-row">
-            <span class="badge ${isJs?'badge-sandbox':'badge-safe'}">${isJs?'Sandboxed JS':'Official Blocks'}</span>
-            ${(t.controls||[]).length?`<span class="badge">${t.controls.length} UI controls</span>`:''}
-          </div>
-          <small>by ${esc(t.author||'anonymous')} · ${(t.tags||[]).map(x=>'#'+esc(x)).join(' ')}</small>
-          <small style="color:var(--muted)">${summary}</small>
-          <span style="margin-top:8px;display:flex;gap:7px;flex-wrap:wrap">
-            <button type="button" class="btn primary" style="padding:7px 12px" data-run="${idx}">${t.inputType==='image'?'▶ Open in Builder':'▶ Run inline'}</button>
-            <button type="button" class="btn" style="padding:7px 12px" data-fork="${idx}">🍴 Fork</button>
-            <button type="button" class="btn" style="padding:7px 12px" data-share="${idx}">🔗 Share</button>
-          </span>
-        </span>
+      <div class="card app-card">
+        <strong>${esc(t.name)}</strong>
+        <small class="app-desc">${esc(t.description||'')}</small>
+        <div class="pill-row"><span class="badge ${isJs?'badge-sandbox':'badge-safe'}">${isJs?'Sandboxed JS':'Official Blocks'}</span>${(t.controls||[]).length?`<span class="badge">${t.controls.length} UI controls</span>`:''}</div>
+        <small>by ${esc(t.author||'anonymous')} · ${(t.tags||[]).map(x=>'#'+esc(x)).join(' ')}</small>
+        <small class="app-chain">${summary}</small>
+        <div class="app-actions">
+          <button type="button" class="btn primary btn-sm" data-run="${idx}">${t.inputType==='image'?'▶ Open in Builder':'▶ Run inline'}</button>
+          <button type="button" class="btn btn-sm" data-fork="${idx}">🍴 Fork</button>
+          <button type="button" class="btn btn-sm" data-share="${idx}">🔗 Share</button>
+        </div>
       </div>`;
     }).join('')||'<p class="empty">No micro-apps match that filter.</p>';
     $$('#hubGrid [data-run]').forEach(b=>b.addEventListener('click',()=>openRunner(list[+b.dataset.run])));
