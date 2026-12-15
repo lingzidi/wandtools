@@ -1031,5 +1031,289 @@ IMPL['image-format-converter']=()=>{
   fileIn.addEventListener('change',()=>add([...fileIn.files]));
 };
 
+
+/* ---------- pipeline builder (搭積木) ---------- */
+IMPL['pipeline-builder']=()=>{
+  const TEXT_BLOCKS={
+    'trim':{name:'Trim lines',fn:t=>t.split('\n').map(l=>l.trim()).join('\n')},
+    'remove-empty':{name:'Remove empty lines',fn:t=>t.split('\n').filter(l=>l.trim()).join('\n')},
+    'dedupe':{name:'Remove duplicate lines',fn:t=>[...new Set(t.split('\n'))].join('\n')},
+    'sort-az':{name:'Sort lines A–Z',fn:t=>t.split('\n').sort((a,b)=>a.localeCompare(b)).join('\n')},
+    'sort-za':{name:'Sort lines Z–A',fn:t=>t.split('\n').sort((a,b)=>b.localeCompare(a)).join('\n')},
+    'reverse-lines':{name:'Reverse line order',fn:t=>t.split('\n').reverse().join('\n')},
+    'upper':{name:'UPPERCASE',fn:t=>t.toUpperCase()},
+    'lower':{name:'lowercase',fn:t=>t.toLowerCase()},
+    'title':{name:'Title Case',fn:t=>t.toLowerCase().replace(/\b\w/g,c=>c.toUpperCase())},
+    'slug-lines':{name:'Slugify each line',fn:t=>t.split('\n').map(l=>l.normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff]+/g,'-').replace(/^-+|-+$/g,'')).join('\n')},
+    'base64-enc':{name:'Base64 encode',fn:t=>b64enc(t)},
+    'base64-dec':{name:'Base64 decode',fn:t=>b64dec(t)},
+    'url-enc':{name:'URL encode',fn:t=>encodeURIComponent(t)},
+    'url-dec':{name:'URL decode',fn:t=>decodeURIComponent(t.replace(/\+/g,' '))},
+    'json-format':{name:'JSON format',fn:t=>JSON.stringify(JSON.parse(t),null,2)},
+    'json-minify':{name:'JSON minify',fn:t=>JSON.stringify(JSON.parse(t))},
+    'html-escape':{name:'HTML escape',fn:t=>esc(t)},
+    'rot13':{name:'ROT13',fn:t=>t.replace(/[a-zA-Z]/g,c=>{const b=c<='Z'?65:97;return String.fromCharCode((c.charCodeAt(0)-b+13)%26+b);})},
+    'reverse-text':{name:'Reverse text',fn:t=>[...t].reverse().join('')},
+    'extract-emails':{name:'Extract emails',fn:t=>(t.match(/[\w.+-]+@[\w-]+\.[\w.]+/g)||[]).join('\n')},
+    'extract-urls':{name:'Extract URLs',fn:t=>(t.match(/https?:\/\/[^\s"'<>]+/g)||[]).join('\n')},
+    'extract-numbers':{name:'Extract numbers',fn:t=>(t.match(/-?\d[\d,]*(?:\.\d+)?/g)||[]).join('\n')},
+    'find-replace':{name:'Find & replace',param:{label:'find → replace (use =>)',def:'foo => bar'},fn:(t,p)=>{
+      const i=p.indexOf('=>');if(i<0)throw new Error('Use format: find => replace');
+      return t.split(p.slice(0,i).trim()).join(p.slice(i+2).trim());}},
+    'prefix-suffix':{name:'Wrap each line',param:{label:'prefix|suffix',def:'- |'},fn:(t,p)=>{
+      const[pre='',suf='']=p.split('|');return t.split('\n').map(l=>pre+l+suf).join('\n');}},
+    'sha256':{name:'SHA-256 hash',async:true,fn:async t=>{
+      const buf=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(t));
+      return[...new Uint8Array(buf)].map(b=>b.toString(16).padStart(2,'0')).join('');}},
+    'word-count':{name:'Word count summary',fn:t=>{
+      const words=(t.match(/[\p{L}\p{N}]+/gu)||[]).length;
+      return `Words: ${words}\nCharacters: ${t.length}\nLines: ${t.split('\n').length}`;}},
+  };
+  const IMG_BLOCKS={
+    'resize':{name:'Resize (max width)',param:{label:'max width px',def:'1200'},fn:(c,p)=>{
+      const mw=Math.max(16,+p||1200);if(c.width<=mw)return c;
+      const o=document.createElement('canvas');o.width=mw;o.height=Math.round(c.height*mw/c.width);
+      o.getContext('2d').drawImage(c,0,0,o.width,o.height);return o;}},
+    'crop-square':{name:'Crop square (centre)',fn:c=>{
+      const s=Math.min(c.width,c.height),o=document.createElement('canvas');o.width=o.height=s;
+      o.getContext('2d').drawImage(c,(c.width-s)/2,(c.height-s)/2,s,s,0,0,s,s);return o;}},
+    'rotate-90':{name:'Rotate 90°',fn:c=>{
+      const o=document.createElement('canvas');o.width=c.height;o.height=c.width;
+      const x=o.getContext('2d');x.translate(o.width/2,o.height/2);x.rotate(Math.PI/2);
+      x.drawImage(c,-c.width/2,-c.height/2);return o;}},
+    'flip-h':{name:'Flip horizontal',fn:c=>{
+      const o=document.createElement('canvas');o.width=c.width;o.height=c.height;
+      const x=o.getContext('2d');x.translate(c.width,0);x.scale(-1,1);x.drawImage(c,0,0);return o;}},
+    'grayscale':{name:'Grayscale',fn:c=>filterBlock(c,'grayscale(1)')},
+    'invert':{name:'Invert colors',fn:c=>filterBlock(c,'invert(1)')},
+    'blur':{name:'Blur',param:{label:'radius px',def:'4'},fn:(c,p)=>filterBlock(c,`blur(${Math.max(0,+p||0)}px)`)},
+    'brightness':{name:'Brightness',param:{label:'% (100 = same)',def:'120'},fn:(c,p)=>filterBlock(c,`brightness(${Math.max(0,+p||100)}%)`)},
+    'contrast':{name:'Contrast',param:{label:'% (100 = same)',def:'120'},fn:(c,p)=>filterBlock(c,`contrast(${Math.max(0,+p||100)}%)`)},
+    'saturate':{name:'Saturation',param:{label:'% (100 = same)',def:'150'},fn:(c,p)=>filterBlock(c,`saturate(${Math.max(0,+p||100)}%)`)},
+    'bg-remove-solid':{name:'Remove solid background',param:{label:'tolerance',def:'42'},fn:(c,p)=>{
+      const tol=Math.max(1,+p||42),W=c.width,H=c.height;
+      const o=document.createElement('canvas');o.width=W;o.height=H;
+      const ctx=o.getContext('2d');ctx.drawImage(c,0,0);
+      const img=ctx.getImageData(0,0,W,H),d=img.data;
+      let br=0,bg=0,bb=0,n=0;
+      for(const[cx,cy]of[[0,0],[W-1,0],[0,H-1],[W-1,H-1]])
+        for(let y=Math.max(0,cy-4);y<Math.min(H,cy+5);y++)for(let x=Math.max(0,cx-4);x<Math.min(W,cx+5);x++){
+          const i=(y*W+x)*4;br+=d[i];bg+=d[i+1];bb+=d[i+2];n++;}
+      br/=n;bg/=n;bb/=n;
+      const dist=i=>Math.hypot(d[i]-br,d[i+1]-bg,d[i+2]-bb);
+      const seen=new Uint8Array(W*H),stack=[];
+      const push=(x,y)=>{if(x<0||y<0||x>=W||y>=H)return;const q=y*W+x;
+        if(seen[q])return;seen[q]=1;if(dist(q*4)<=tol)stack.push(q);};
+      for(let x=0;x<W;x++){push(x,0);push(x,H-1);}
+      for(let y=0;y<H;y++){push(0,y);push(W-1,y);}
+      while(stack.length){const q=stack.pop(),x=q%W,y=(q/W)|0;
+        d[q*4+3]=0;push(x+1,y);push(x-1,y);push(x,y+1);push(x,y-1);}
+      ctx.putImageData(img,0,0);return o;}},
+    'round-corners':{name:'Round corners',param:{label:'radius px',def:'40'},fn:(c,p)=>{
+      const o=document.createElement('canvas');o.width=c.width;o.height=c.height;
+      const x=o.getContext('2d');x.beginPath();
+      x.roundRect(0,0,c.width,c.height,Math.max(0,+p||0));x.clip();x.drawImage(c,0,0);return o;}},
+    'border':{name:'Add border',param:{label:'width px | color',def:'24 | #ffffff'},fn:(c,p)=>{
+      const[wRaw,col='#ffffff']=p.split('|');const w=Math.max(0,+wRaw||0);
+      const o=document.createElement('canvas');o.width=c.width+w*2;o.height=c.height+w*2;
+      const x=o.getContext('2d');x.fillStyle=col.trim();x.fillRect(0,0,o.width,o.height);
+      x.drawImage(c,w,w);return o;}},
+  };
+  function filterBlock(c,f){
+    const o=document.createElement('canvas');o.width=c.width;o.height=c.height;
+    const x=o.getContext('2d');x.filter=f;x.drawImage(c,0,0);return o;
+  }
+  const PRESETS={
+    text:[
+      ['🧹 Clean a list',['trim','remove-empty','dedupe','sort-az']],
+      ['🔗 Titles → slugs',['trim','remove-empty','slug-lines','dedupe']],
+      ['📧 Harvest emails',['extract-emails','lower','dedupe','sort-az']],
+      ['🔐 Encode + hash',['trim','base64-enc','sha256']],
+    ],
+    image:[
+      ['🛍 Product shot',['bg-remove-solid','resize','border']],
+      ['📱 Social square',['crop-square','resize','saturate']],
+      ['🎞 Vintage',['grayscale','contrast','border']],
+    ],
+  };
+  let mode='text',chain=[],imgFile=null,imgCanvas=null;
+  box.innerHTML=`
+  <div class="btns" role="tablist">
+    <button class="btn primary" id="modeText">🧱 Text pipeline</button>
+    <button class="btn" id="modeImage">🖼 Image pipeline</button>
+  </div>
+  <div id="presetRow" class="btns"></div>
+  <div id="textIn">
+    <label class="lbl">Input text</label>
+    <textarea id="pipeIn" placeholder="Paste text, then stack blocks below…">  Banana
+apple
+Banana
+
+ cherry
+Apple </textarea>
+  </div>
+  <div id="imageIn" hidden>
+    <div class="drop" id="pipeDrop">Drop an image, or click to choose<br><small>Processed locally — never uploaded</small></div>
+    <input type="file" id="pipeFile" accept="image/*" hidden>
+  </div>
+  <label class="lbl" style="margin-top:18px">Add a block 積木</label>
+  <div id="palette" class="btns"></div>
+  <label class="lbl">Your pipeline (runs top → bottom)</label>
+  <div id="chain"></div>
+  <p class="err" id="pipeErr"></p>
+  <label class="lbl">Result</label>
+  <div id="pipeOutWrap"><div class="out" id="pipeOut"></div></div>
+  <div class="row" id="imgOutOpts" hidden>
+    <div class="narrow"><label class="lbl">Output format</label><select id="outFmt">
+      <option value="image/png">PNG</option><option value="image/jpeg">JPEG</option>
+      <option value="image/webp">WebP</option></select></div>
+    <div><label class="lbl">Quality: <span id="outQVal">90</span>%</label>
+      <input type="range" id="outQ" min="10" max="100" value="90"></div>
+  </div>
+  <div class="btns">
+    <button class="btn primary" id="pipeCopy">Copy result</button>
+    <button class="btn" id="pipeDownload" hidden>Download image</button>
+    <button class="btn" id="pipeShare">🔗 Copy recipe link</button>
+    <button class="btn" id="pipeSave">★ Save recipe</button>
+    <button class="btn" id="pipeClear">Clear blocks</button>
+  </div>
+  <div id="savedRow" class="btns"></div>`;
+  const blocks=()=>mode==='text'?TEXT_BLOCKS:IMG_BLOCKS;
+  const renderPresets=()=>{
+    $('#presetRow').innerHTML=PRESETS[mode].map(([name],i)=>`<button class="btn" data-preset="${i}">${name}</button>`).join('');
+    $$('#presetRow [data-preset]').forEach(b=>b.addEventListener('click',()=>{
+      chain=PRESETS[mode][+b.dataset.preset][1].map(id=>({id,param:blocks()[id].param?.def||''}));
+      renderChain();run();
+    }));
+  };
+  const renderPalette=()=>{
+    $('#palette').innerHTML=Object.entries(blocks()).map(([id,b])=>
+      `<button class="btn" data-add="${id}">＋ ${esc(b.name)}</button>`).join('');
+    $$('#palette [data-add]').forEach(b=>b.addEventListener('click',()=>{
+      chain.push({id:b.dataset.add,param:blocks()[b.dataset.add].param?.def||''});
+      renderChain();run();
+    }));
+  };
+  const renderChain=()=>{
+    $('#chain').innerHTML=chain.length?chain.map((step,i)=>{
+      const b=blocks()[step.id];
+      return `<div class="row" style="align-items:center;margin:7px 0;background:#171126;border:1px solid var(--line);border-radius:12px;padding:9px 12px">
+        <div style="flex:0 0 30px;font-weight:800;color:var(--accent)">${i+1}</div>
+        <div style="flex:2;min-width:140px"><strong>${esc(b.name)}</strong></div>
+        ${b.param?`<div style="flex:2;min-width:150px"><input type="text" data-param="${i}" value="${esc(step.param)}" aria-label="${esc(b.param.label)}" placeholder="${esc(b.param.label)}"></div>`:''}
+        <div style="flex:0 0 auto;display:flex;gap:5px">
+          <button class="btn" data-up="${i}" ${i===0?'disabled':''} aria-label="Move up">↑</button>
+          <button class="btn" data-down="${i}" ${i===chain.length-1?'disabled':''} aria-label="Move down">↓</button>
+          <button class="btn" data-del="${i}" aria-label="Remove block">✕</button>
+        </div></div>`;
+    }).join(''):'<p style="color:var(--muted)">No blocks yet — click a block above, or pick a preset. 未有積木，撳上面加。</p>';
+    $$('#chain [data-param]').forEach(inp=>inp.addEventListener('input',()=>{
+      chain[+inp.dataset.param].param=inp.value;run();}));
+    $$('#chain [data-del]').forEach(b=>b.addEventListener('click',()=>{
+      chain.splice(+b.dataset.del,1);renderChain();run();}));
+    $$('#chain [data-up]').forEach(b=>b.addEventListener('click',()=>{
+      const i=+b.dataset.up;[chain[i-1],chain[i]]=[chain[i],chain[i-1]];renderChain();run();}));
+    $$('#chain [data-down]').forEach(b=>b.addEventListener('click',()=>{
+      const i=+b.dataset.down;[chain[i+1],chain[i]]=[chain[i],chain[i+1]];renderChain();run();}));
+  };
+  let finalCanvas=null;
+  const run=async()=>{
+    const err=$('#pipeErr');err.textContent='';
+    try{
+      if(mode==='text'){
+        let t=$('#pipeIn').value;
+        for(const step of chain)t=await TEXT_BLOCKS[step.id].fn(t,step.param);
+        $('#pipeOutWrap').innerHTML='<div class="out" id="pipeOut"></div>';
+        $('#pipeOut').textContent=t;
+      }else{
+        if(!imgCanvas){$('#pipeOutWrap').innerHTML='<div class="out">Choose an image to run the pipeline.</div>';return;}
+        let c=imgCanvas;
+        const thumbs=[];
+        for(const step of chain){c=IMG_BLOCKS[step.id].fn(c,step.param);thumbs.push(c);}
+        finalCanvas=c;
+        $('#pipeOutWrap').innerHTML=
+          (thumbs.length>1?`<div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px">${thumbs.map((t,i)=>
+            `<figure style="margin:0;text-align:center"><img src="${t.toDataURL('image/png')}" style="max-width:130px;max-height:100px;border-radius:8px;border:1px solid var(--line);background:repeating-conic-gradient(#3a3157 0% 25%,#241c40 0% 50%) 0 0/16px 16px" alt="Step ${i+1}"><figcaption style="color:var(--muted);font-size:12px">${i+1}. ${esc(IMG_BLOCKS[chain[i].id].name)}</figcaption></figure>`).join('')}</div>`:'')
+          +`<img src="${c.toDataURL('image/png')}" style="max-width:100%;border-radius:12px;border:1px solid var(--line);background:repeating-conic-gradient(#3a3157 0% 25%,#241c40 0% 50%) 0 0/22px 22px" alt="Pipeline result">
+          <p style="color:var(--muted)">${c.width} × ${c.height}px</p>`;
+      }
+    }catch(e){err.textContent='Block failed: '+e.message;}
+  };
+  const setMode=m=>{
+    mode=m;chain=[];
+    $('#modeText').classList.toggle('primary',m==='text');
+    $('#modeImage').classList.toggle('primary',m==='image');
+    $('#textIn').hidden=m!=='text';$('#imageIn').hidden=m!=='image';
+    $('#imgOutOpts').hidden=m!=='image';
+    $('#pipeCopy').hidden=m!=='text';$('#pipeDownload').hidden=m!=='image';
+    renderPresets();renderPalette();renderChain();run();
+  };
+  $('#modeText').addEventListener('click',()=>setMode('text'));
+  $('#modeImage').addEventListener('click',()=>setMode('image'));
+  $('#pipeIn').addEventListener('input',run);
+  const drop=$('#pipeDrop'),fileIn=$('#pipeFile');
+  drop.addEventListener('click',()=>fileIn.click());
+  drop.addEventListener('dragover',e=>{e.preventDefault();drop.classList.add('over');});
+  drop.addEventListener('dragleave',()=>drop.classList.remove('over'));
+  const loadImg=async f=>{
+    if(!f)return;imgFile=f;
+    const bmp=await createImageBitmap(f);
+    const scale=Math.min(1,2048/Math.max(bmp.width,bmp.height));
+    imgCanvas=document.createElement('canvas');
+    imgCanvas.width=Math.round(bmp.width*scale);imgCanvas.height=Math.round(bmp.height*scale);
+    imgCanvas.getContext('2d').drawImage(bmp,0,0,imgCanvas.width,imgCanvas.height);
+    drop.innerHTML=`${esc(f.name)} · ${bmp.width}×${bmp.height}<br><small>Click to choose another</small>`;
+    run();
+  };
+  drop.addEventListener('drop',e=>{e.preventDefault();drop.classList.remove('over');loadImg(e.dataTransfer.files[0]);});
+  fileIn.addEventListener('change',()=>loadImg(fileIn.files[0]));
+  $('#outQ').addEventListener('input',e=>$('#outQVal').textContent=e.target.value);
+  $('#pipeCopy').addEventListener('click',()=>copyText($('#pipeOut')?.textContent||''));
+  $('#pipeDownload').addEventListener('click',()=>{
+    if(!finalCanvas)return;
+    const fmt=$('#outFmt').value,ext=fmt.split('/')[1].replace('jpeg','jpg');
+    let c=finalCanvas;
+    if(fmt==='image/jpeg'){const o=document.createElement('canvas');o.width=c.width;o.height=c.height;
+      const x=o.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,o.width,o.height);x.drawImage(c,0,0);c=o;}
+    c.toBlob(b=>download((imgFile?imgFile.name.replace(/\.\w+$/,''):'wandtools')+'-pipeline.'+ext,b),fmt,+$('#outQ').value/100);
+  });
+  $('#pipeClear').addEventListener('click',()=>{chain=[];renderChain();run();});
+  const recipe=()=>({mode,chain});
+  $('#pipeShare').addEventListener('click',()=>{
+    const encoded=b64enc(JSON.stringify(recipe())).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+    copyText(location.origin+location.pathname+'#r='+encoded);
+  });
+  const renderSaved=()=>{
+    const saved=store.get('recipes',[]);
+    $('#savedRow').innerHTML=saved.map((r,i)=>
+      `<button class="btn" data-saved="${i}">★ ${esc(r.name)}</button>`).join('');
+    $$('#savedRow [data-saved]').forEach(b=>b.addEventListener('click',()=>{
+      const r=saved[+b.dataset.saved];setMode(r.mode);
+      chain=r.chain.filter(s=>blocks()[s.id]);renderChain();run();
+    }));
+  };
+  $('#pipeSave').addEventListener('click',()=>{
+    if(!chain.length){toast('Add some blocks first');return;}
+    const name=prompt('Recipe name:',chain.map(s=>blocks()[s.id].name).join(' → ').slice(0,60));
+    if(!name)return;
+    const saved=store.get('recipes',[]);saved.unshift({name,...recipe()});
+    store.set('recipes',saved.slice(0,12));renderSaved();toast('Recipe saved ★');
+  });
+  // load shared recipe from #r=
+  const m=location.hash.match(/#r=([\w-]+)/);
+  if(m){
+    try{
+      const r=JSON.parse(b64dec(m[1].replace(/-/g,'+').replace(/_/g,'/')));
+      setMode(r.mode==='image'?'image':'text');
+      chain=(r.chain||[]).filter(s=>blocks()[s.id]);
+      renderChain();run();renderSaved();
+      return;
+    }catch{}
+  }
+  setMode('text');
+  chain=PRESETS.text[0][1].map(id=>({id,param:''}));
+  renderChain();run();renderSaved();
+};
+
 /* ---------- dispatch ---------- */
 if(slug&&IMPL[slug]){try{IMPL[slug]();}catch(e){box.innerHTML='<p class="err">This tool failed to start: '+esc(e.message)+'</p>';}}
