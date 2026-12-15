@@ -1,7 +1,7 @@
 {
   "name": "wand-sdk",
-  "version": "0.3.0",
-  "description": "Zero-dependency local-first browser primitives, typed I/O pipelines, offline QR/YAML/HMAC/EXIF utilities, standalone HTML export, and a null-origin CSP sandbox.",
+  "version": "0.4.0",
+  "description": "Zero-dependency local-first browser primitives, PNG-8 quantization, AES-GCM, Gzip, JSONPath, TS/Zod codegen, SQL, X.509 DER, offline QR/YAML/HMAC/EXIF, standalone HTML export, and a null-origin CSP sandbox.",
   "main": "wand-sdk.js",
   "types": "index.d.ts",
   "files": [

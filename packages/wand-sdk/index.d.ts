@@ -99,6 +99,24 @@ export interface WandSDK {
     parseJpeg(arrayBuffer: ArrayBuffer): WandExifReport;
     stripJpeg(arrayBuffer: ArrayBuffer): { bytes: Uint8Array; removedBytes: number };
   };
+  png: {
+    quantizeRgba(rgba: Uint8ClampedArray, width: number, height: number, opts?: { maxColors?: number; dither?: boolean }): Promise<Uint8Array>;
+    quantizeCanvas(canvas: HTMLCanvasElement, opts?: { maxColors?: number; dither?: boolean }): Promise<Blob>;
+  };
+  crypto: {
+    gzipToBase64(text: string): Promise<string>;
+    gunzipFromBase64(b64: string): Promise<string>;
+    encryptAesGcm(plaintext: string, password: string): Promise<string>;
+    decryptAesGcm(token: string, password: string): Promise<string>;
+  };
+  json: { query(obj: unknown, expr: string): unknown; };
+  codegen: { fromJson(data: unknown, rootName?: string): { ts: string; zod: string; jsonSchema: string }; };
+  sql: { format(sql: string): string; minify(sql: string): string; };
+  x509: { parsePem(pem: string): Record<string, unknown>; };
+  text: {
+    inspectInvisible(str: string): Array<{ index: number; codepoint: string; name: string }>;
+    stripInvisible(str: string): string;
+  };
   export: {
     toStandaloneHtml(manifest: WandManifest, sdkSource: string): string;
   };

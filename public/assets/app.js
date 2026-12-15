@@ -674,34 +674,474 @@ function fileDrop(onFile,accept='image/*'){
 }
 const fmtBytes=n=>n<1024?n+' B':n<1048576?(n/1024).toFixed(1)+' KB':(n/1048576).toFixed(2)+' MB';
 IMPL['image-compressor']=()=>{
-  fileDrop(async file=>{
-    const bmp=await createImageBitmap(file);
-    $('#stage').innerHTML=`
-    <div class="stats"><div class="stat"><b>${bmp.width}×${bmp.height}</b><span>Original px</span></div>
-    <div class="stat"><b>${fmtBytes(file.size)}</b><span>Original size</span></div>
-    <div class="stat"><b id="newSize">—</b><span>New size</span></div>
-    <div class="stat"><b id="saved">—</b><span>Saved</span></div></div>
-    <div class="row"><div><label class="lbl">Max width (px)</label><input type="number" id="mw" value="${bmp.width}" min="16"></div>
-    <div><label class="lbl">Quality: <span id="qVal">80</span>%</label><input type="range" id="q" min="10" max="100" value="80"></div>
-    <div class="narrow"><label class="lbl">Format</label><select id="fmt"><option value="image/jpeg">JPEG</option><option value="image/webp">WebP</option><option value="image/png">PNG</option></select></div></div>
-    <img class="preview-img" id="prev" alt="Compressed preview">
-    <div class="btns"><button class="btn primary" id="dl">Download compressed</button></div>`;
-    let blob=null;
-    const render=()=>{
-      const mw=Math.max(16,+$('#mw').value||bmp.width),scale=Math.min(1,mw/bmp.width);
-      const c=document.createElement('canvas');c.width=Math.round(bmp.width*scale);c.height=Math.round(bmp.height*scale);
+  box.innerHTML=`
+  <div class="drop" id="icDrop">Drop one or multiple images (PNG, JPEG, WebP), or click to choose<br><small>Local TinyPNG engine: true PNG-8 color quantization, target KB mode, split compare &amp; batch ZIP</small></div>
+  <input type="file" id="icFile" accept="image/*" multiple hidden>
+  <div id="icStage" hidden>
+    <div class="stats">
+      <div class="stat"><b id="icOrig">—</b><span>Original</span></div>
+      <div class="stat"><b id="icNew">—</b><span>Compressed</span></div>
+      <div class="stat"><b id="icSaved">—</b><span>Saved</span></div>
+      <div class="stat"><b id="icDims">—</b><span>Dimensions</span></div>
+    </div>
+    <div class="row">
+      <div class="narrow"><label class="lbl">Format</label><select id="icFmt">
+        <option value="png8">PNG-8 (TinyPNG Lossy)</option>
+        <option value="image/webp">WebP</option>
+        <option value="image/jpeg">JPEG</option>
+        <option value="image/png">PNG-32 (Lossless)</option>
+      </select></div>
+      <div id="icColorsWrap" class="narrow"><label class="lbl">Palette: <span id="icColVal">128</span> colors</label><input type="range" id="icColors" min="16" max="256" step="16" value="128"></div>
+      <div id="icQualWrap" class="narrow" hidden><label class="lbl">Quality: <span id="icQVal">80</span>%</label><input type="range" id="icQ" min="10" max="100" value="80"></div>
+      <div class="narrow"><label class="lbl">Max width (px)</label><input type="number" id="icMw" min="16" value="1920"></div>
+      <div class="narrow"><label class="lbl">Target max KB (opt)</label><input type="number" id="icTargetKb" min="5" placeholder="e.g. 200"></div>
+    </div>
+    <div class="checks" id="icDitherWrap"><label><input type="checkbox" id="icDither" checked> Floyd-Steinberg dithering (smoother gradients for PNG-8)</label></div>
+    <div id="icSplitBox">
+      <div class="split-wrap" id="icSplitWrap">
+        <img id="icOrigImg" alt="Original image">
+        <div class="split-after" id="icAfterLayer" style="clip-path:inset(0 0 0 50%)"><img id="icNewImg" alt="Compressed image"></div>
+        <div class="split-line" id="icSplitLine" style="left:50%"></div>
+        <span class="split-tag" style="left:10px">Original</span>
+        <span class="split-tag" style="right:10px">Compressed</span>
+      </div>
+      <label class="lbl">Before / After split slider: <span id="icSplitPct">50</span>%</label>
+      <input type="range" id="icSplitRange" min="0" max="100" value="50">
+    </div>
+    <div id="icBatchList" style="margin:12px 0"></div>
+    <div class="btns">
+      <button class="btn primary" id="icDl">⬇ Download compressed</button>
+      <button class="btn primary" id="icZip" hidden>📦 Download all (.zip)</button>
+    </div>
+    <p class="err" id="icErr"></p>
+  </div>`;
+
+  let files=[],results=[],origUrl='',newUrl='',seq=0;
+  const encodeOne=async(bmp,fmt,mw,q,colors,dither,targetKb)=>{
+    const drawCanvas=wMax=>{
+      const scale=Math.min(1,wMax/bmp.width);
+      const c=document.createElement('canvas');
+      c.width=Math.max(1,Math.round(bmp.width*scale));c.height=Math.max(1,Math.round(bmp.height*scale));
       const ctx=c.getContext('2d');
-      if($('#fmt').value==='image/jpeg'){ctx.fillStyle='#fff';ctx.fillRect(0,0,c.width,c.height);}
+      if(fmt==='image/jpeg'){ctx.fillStyle='#fff';ctx.fillRect(0,0,c.width,c.height);}
       ctx.drawImage(bmp,0,0,c.width,c.height);
-      c.toBlob(b=>{blob=b;$('#prev').src=URL.createObjectURL(b);
-        $('#newSize').textContent=fmtBytes(b.size);
-        $('#saved').textContent=Math.max(0,Math.round((1-b.size/file.size)*100))+'%';
-      },$('#fmt').value,+$('#q').value/100);
+      return c;
     };
-    ['mw','q','fmt'].forEach(id=>$('#'+id).addEventListener('input',()=>{$('#qVal').textContent=$('#q').value;render();}));
-    $('#dl').addEventListener('click',()=>{if(blob)download(file.name.replace(/\.\w+$/,'')+'-wand.'+$('#fmt').value.split('/')[1].replace('jpeg','jpg'),blob);});
-    render();
+    const encodeWith=async(c,qual,pal)=>fmt==='png8'
+      ?window.wand.png.quantizeCanvas(c,{maxColors:pal,dither})
+      :new Promise(res=>c.toBlob(res,fmt,qual/100));
+
+    let curW=Math.min(bmp.width,Math.max(16,mw||bmp.width));
+    let c=drawCanvas(curW);
+    let blob=await encodeWith(c,q,colors);
+    if(targetKb&&targetKb>0){
+      const limit=targetKb*1024;
+      if(blob.size>limit){
+        if(fmt==='png8'){
+          for(const pal of [128,64,32,16]){
+            if(pal>=colors)continue;
+            const b=await encodeWith(c,q,pal);blob=b;if(b.size<=limit)break;
+          }
+        }else if(fmt==='image/jpeg'||fmt==='image/webp'){
+          let lo=10,hi=q,best=blob;
+          for(let it=0;it<6;it++){
+            const mid=Math.round((lo+hi)/2);
+            const b=await encodeWith(c,mid,colors);
+            if(b.size<=limit){best=b;lo=mid+1;}else{hi=mid-1;}
+          }
+          blob=best;
+        }
+        // If still larger, step down dimensions gently
+        let tries=0;
+        while(blob.size>limit&&curW>128&&tries++<4){
+          curW=Math.max(128,Math.round(curW*0.75));
+          c=drawCanvas(curW);
+          blob=await encodeWith(c,fmt==='png8'?q:Math.min(q,72),Math.min(colors,64));
+        }
+      }
+    }
+    return {blob,w:c.width,h:c.height};
+  };
+
+  const syncControls=()=>{
+    const f=$('#icFmt').value;
+    $('#icColorsWrap').hidden=f!=='png8';
+    $('#icDitherWrap').hidden=f!=='png8';
+    $('#icQualWrap').hidden=f==='png8'||f==='image/png';
+  };
+  const render=async()=>{
+    if(!files.length)return;
+    const my=++seq;syncControls();
+    $('#icErr').textContent='';$('#icNew').textContent='Working…';
+    const fmt=$('#icFmt').value,mw=+$('#icMw').value||1920,q=+$('#icQ').value,colors=+$('#icColors').value;
+    const dither=$('#icDither').checked,targetKb=+$('#icTargetKb').value||0;
+    try{
+      const out=[];let origTotal=0,newTotal=0;
+      for(const f of files){
+        const bmp=await createImageBitmap(f);
+        const r=await encodeOne(bmp,fmt,mw,q,colors,dither,targetKb);
+        if(my!==seq)return;
+        origTotal+=f.size;newTotal+=r.blob.size;
+        out.push({file:f,...r});
+      }
+      results=out;
+      $('#icOrig').textContent=fmtBytes(origTotal);
+      $('#icNew').textContent=fmtBytes(newTotal);
+      const pct=Math.round((1-newTotal/origTotal)*100);
+      $('#icSaved').textContent=(pct>=0?'-':'+')+Math.abs(pct)+'%';
+      $('#icDims').textContent=out.length===1?`${out[0].w}×${out[0].h}`:`${out.length} files`;
+      if(origUrl)URL.revokeObjectURL(origUrl);if(newUrl)URL.revokeObjectURL(newUrl);
+      origUrl=URL.createObjectURL(out[0].file);newUrl=URL.createObjectURL(out[0].blob);
+      $('#icOrigImg').src=origUrl;$('#icNewImg').src=newUrl;
+      $('#icDl').hidden=out.length>1;$('#icZip').hidden=out.length<2;
+      $('#icBatchList').innerHTML=out.length>1?`<table class="kv">${out.map(x=>`<tr><td>${esc(x.file.name)}</td><td>${fmtBytes(x.file.size)} → <strong>${fmtBytes(x.blob.size)}</strong> (${Math.round((1-x.blob.size/x.file.size)*100)}% saved)</td></tr>`).join('')}</table>`:'';
+    }catch(e){if(my===seq)$('#icErr').textContent=e.message;}
+  };
+
+  const load=list=>{
+    const arr=[...(list||[])].filter(f=>f.type.startsWith('image/'));
+    if(!arr.length)return;
+    files=arr;$('#icStage').hidden=false;
+    if(arr.length===1&&/png$/i.test(arr[0].name))$('#icFmt').value='png8';
+    createImageBitmap(arr[0]).then(b=>{$('#icMw').value=Math.min(b.width,1920);render();});
+  };
+  const drop=$('#icDrop'),fileIn=$('#icFile');
+  drop.addEventListener('click',()=>fileIn.click());
+  drop.addEventListener('dragover',e=>{e.preventDefault();drop.classList.add('over');});
+  drop.addEventListener('dragleave',()=>drop.classList.remove('over'));
+  drop.addEventListener('drop',e=>{e.preventDefault();drop.classList.remove('over');load(e.dataTransfer.files);});
+  fileIn.addEventListener('change',()=>load(fileIn.files));
+  $('#icSplitRange').addEventListener('input',e=>{
+    const v=e.target.value;$('#icSplitPct').textContent=v;
+    $('#icAfterLayer').style.clipPath=`inset(0 0 0 ${v}%)`;
+    $('#icSplitLine').style.left=v+'%';
   });
+  ['icFmt','icColors','icQ','icMw','icTargetKb','icDither'].forEach(id=>{
+    $('#'+id).addEventListener(id==='icFmt'||id==='icDither'?'change':'input',()=>{
+      $('#icColVal').textContent=$('#icColors').value;$('#icQVal').textContent=$('#icQ').value;render();
+    });
+  });
+  const extOf=()=>($('#icFmt').value==='png8'||$('#icFmt').value==='image/png')?'png':$('#icFmt').value.split('/')[1].replace('jpeg','jpg');
+  $('#icDl').addEventListener('click',()=>{if(results[0])download(results[0].file.name.replace(/\.\w+$/,'')+'-tiny.'+extOf(),results[0].blob);});
+  $('#icZip').addEventListener('click',async()=>{
+    if(!results.length)return;
+    const ext=extOf();
+    const entries=results.map((r,i)=>({name:`${r.file.name.replace(/\.\w+$/,'')}-tiny-${i+1}.${ext}`,blob:r.blob}));
+    download('wandtools-compressed.zip',await makeZip(entries));
+    toast(`Downloaded ${entries.length} compressed images 📦`);
+  });
+};
+
+/* ---------- v0.4.0 Golden Top 8 Tools ---------- */
+IMPL['json-to-types']=()=>{
+  box.innerHTML=`
+  <div class="row">
+    <div><label class="lbl">Root Type / Schema Name</label><input type="text" id="jtName" value="ApiResponse"></div>
+    <div class="narrow"><label class="lbl">Output Format</label><select id="jtMode">
+      <option value="ts">TypeScript Interfaces</option>
+      <option value="zod">Zod Schema + Inferred Type</option>
+      <option value="jsonSchema">JSON Schema (Draft-07)</option>
+    </select></div>
+  </div>
+  <label class="lbl" style="margin-top:12px">Sample JSON Payload</label>
+  <textarea id="jtIn" spellcheck="false">{
+  "id": 42,
+  "active": true,
+  "user": { "name": "Ada Lovelace", "email": "ada@wandtools.com" },
+  "tags": ["local-first", "sandbox"]
+}</textarea>
+  <div class="btns">
+    <button class="btn primary" id="jtCopy">Copy generated code</button>
+  </div>
+  <p class="err" id="jtErr"></p>
+  <label class="lbl">Generated Output</label>
+  <div class="out" id="jtOut"></div>`;
+  const run=()=>{
+    $('#jtErr').textContent='';
+    try{
+      const res=window.wand.codegen.fromJson(JSON.parse($('#jtIn').value),$('#jtName').value||'Root');
+      $('#jtOut').textContent=res[$('#jtMode').value];
+    }catch(e){$('#jtErr').textContent=e.message;}
+  };
+  ['jtIn','jtName','jtMode'].forEach(id=>$('#'+id).addEventListener(id==='jtMode'?'change':'input',run));
+  $('#jtCopy').addEventListener('click',()=>copyText($('#jtOut').textContent));
+  run();
+};
+
+IMPL['sql-formatter']=()=>ioTool({
+  inputLabel:'SQL Query',
+  outputLabel:'Formatted SQL',
+  sample:"select u.id, u.email, count(o.id) as orders from users u left join orders o on o.user_id = u.id where u.active = true and o.total > 50 group by u.id, u.email order by orders desc limit 25;",
+  buttons:[
+    {label:'Format SQL',primary:true,fn:a=>a.set(window.wand.sql.format(a.inp.value))},
+    {label:'Minify SQL',fn:a=>a.set(window.wand.sql.minify(a.inp.value))},
+  ],
+  run:a=>a.set(window.wand.sql.format(a.inp.value)),
+});
+
+IMPL['gzip-aes-codec']=()=>{
+  box.innerHTML=`
+  <div class="row">
+    <div><label class="lbl">Passphrase (for AES-256-GCM PBKDF2)</label><input type="text" id="gaPass" value="wand-demo-passphrase" spellcheck="false"></div>
+  </div>
+  <label class="lbl" style="margin-top:12px">Input (plain text, Gzip Base64, or AES v1 token)</label>
+  <textarea id="gaIn" spellcheck="false">{"secret":"runs-100-percent-locally","zeroUploads":true}</textarea>
+  <div class="btns">
+    <button class="btn primary" id="gaEnc">🔒 AES-256-GCM Encrypt</button>
+    <button class="btn" id="gaDec">🔓 AES-256-GCM Decrypt</button>
+    <button class="btn" id="gaZip">🗜 Gzip → Base64</button>
+    <button class="btn" id="gaUnzip">📦 Base64 → Gunzip</button>
+    <button class="btn" id="gaCopy">Copy output</button>
+  </div>
+  <p class="err" id="gaErr"></p>
+  <label class="lbl">Output</label>
+  <div class="out" id="gaOut"></div>`;
+  const exec=async fn=>{
+    $('#gaErr').textContent='';
+    try{$('#gaOut').textContent=await fn();}catch(e){$('#gaErr').textContent=e.message;}
+  };
+  $('#gaEnc').addEventListener('click',()=>exec(()=>window.wand.crypto.encryptAesGcm($('#gaIn').value,$('#gaPass').value)));
+  $('#gaDec').addEventListener('click',()=>exec(()=>window.wand.crypto.decryptAesGcm($('#gaIn').value,$('#gaPass').value)));
+  $('#gaZip').addEventListener('click',()=>exec(()=>window.wand.crypto.gzipToBase64($('#gaIn').value)));
+  $('#gaUnzip').addEventListener('click',()=>exec(()=>window.wand.crypto.gunzipFromBase64($('#gaIn').value)));
+  $('#gaCopy').addEventListener('click',()=>copyText($('#gaOut').textContent));
+};
+
+IMPL['x509-decoder']=()=>{
+  // Minimal self-contained valid ASN.1 DER X.509 v3 sample cert (wandtools.com)
+  const makeSamplePem=()=>{
+    const tlv=(tag,body)=>{const l=body.length;const lb=l<128?[l]:l<256?[0x81,l]:[0x82,(l>>8)&255,l&255];return new Uint8Array([tag,...lb,...body]);};
+    const cat=(...arrs)=>{const out=new Uint8Array(arrs.reduce((a,b)=>a+b.length,0));let p=0;for(const a of arrs){out.set(a,p);p+=a.length;}return out;};
+    const str=(tag,s)=>tlv(tag,new TextEncoder().encode(s));
+    const oid=nums=>{const b=[nums[0]*40+nums[1]];for(let i=2;i<nums.length;i++){let v=nums[i],tmp=[v&127];while(v>>=7)tmp.unshift((v&127)|128);b.push(...tmp);}return tlv(0x06,new Uint8Array(b));};
+    const dn=(cn,o)=>tlv(0x30,cat(tlv(0x31,tlv(0x30,cat(oid([2,5,4,3]),str(0x0c,cn)))),tlv(0x31,tlv(0x30,cat(oid([2,5,4,10]),str(0x0c,o))))));
+    const sanExt=tlv(0x30,cat(oid([2,5,29,17]),tlv(0x04,tlv(0x30,cat(str(0x82,'wandtools.com'),str(0x82,'*.wandtools.com'))))));
+    const tbs=tlv(0x30,cat(
+      tlv(0xa0,tlv(0x02,new Uint8Array([2]))),
+      tlv(0x02,new Uint8Array([0x04,0x2a,0x91,0xbe])),
+      tlv(0x30,oid([1,2,840,113549,1,1,11])),
+      dn('WandTools Local Demo CA','WandTools'),
+      tlv(0x30,cat(str(0x17,'260101000000Z'),str(0x17,'280101000000Z'))),
+      dn('wandtools.com','WandTools'),
+      tlv(0x30,cat(tlv(0x30,oid([1,2,840,10045,2,1])),tlv(0x03,new Uint8Array([0,4,1,2,3])))),
+      tlv(0xa3,tlv(0x30,sanExt))
+    ));
+    const cert=tlv(0x30,cat(tbs,tlv(0x30,oid([1,2,840,113549,1,1,11])),tlv(0x03,new Uint8Array([0,1,2,3]))));
+    let b64='';for(let i=0;i<cert.length;i++)b64+=String.fromCharCode(cert[i]);
+    const lines=btoa(b64).match(/.{1,64}/g).join('\n');
+    return `-----BEGIN CERTIFICATE-----\n${lines}\n-----END CERTIFICATE-----`;
+  };
+  box.innerHTML=`
+  <label class="lbl">PEM Certificate (parsed locally — never uploaded)</label>
+  <textarea id="xIn" spellcheck="false" placeholder="-----BEGIN CERTIFICATE-----&#10;...&#10;-----END CERTIFICATE-----"></textarea>
+  <div class="btns">
+    <button class="btn primary" id="xParse">Decode Certificate</button>
+    <button class="btn" id="xSample">Load Sample Cert</button>
+    <button class="btn" id="xCopy">Copy JSON</button>
+  </div>
+  <p class="err" id="xErr"></p>
+  <div id="xOut"></div>`;
+  let lastJson='';
+  const go=()=>{
+    $('#xErr').textContent='';
+    try{
+      const info=window.wand.x509.parsePem($('#xIn').value);
+      lastJson=JSON.stringify(info,null,2);
+      const expired=info.status.startsWith('EXPIRED');
+      $('#xOut').innerHTML=`
+        <div style="margin-bottom:10px"><span class="badge ${expired?'badge-warn':'badge-safe'}">${esc(info.status)}</span> <span class="badge">${esc(info.version)} · ${esc(info.signatureAlgorithm)}</span></div>
+        <table class="kv">
+          <tr><td>Subject</td><td>${esc(info.subject)}</td></tr>
+          <tr><td>Issuer</td><td>${esc(info.issuer)}</td></tr>
+          <tr><td>Serial Number</td><td><code>${esc(info.serialNumber)}</code></td></tr>
+          <tr><td>Valid From</td><td>${esc(info.notBefore)}</td></tr>
+          <tr><td>Valid Until</td><td>${esc(info.notAfter)}</td></tr>
+          <tr><td>Public Key</td><td>${esc(info.publicKeyAlgorithm)}</td></tr>
+          <tr><td>SANs</td><td>${info.subjectAltNames.length?info.subjectAltNames.map(s=>`<code>${esc(s)}</code>`).join(' · '):'—'}</td></tr>
+        </table>`;
+    }catch(e){$('#xErr').textContent=e.message;$('#xOut').innerHTML='';}
+  };
+  $('#xParse').addEventListener('click',go);
+  $('#xIn').addEventListener('input',go);
+  $('#xSample').addEventListener('click',()=>{$('#xIn').value=makeSamplePem();go();});
+  $('#xCopy').addEventListener('click',()=>copyText(lastJson));
+  $('#xIn').value=makeSamplePem();go();
+};
+
+IMPL['code-screenshot']=()=>{
+  const THEMES={
+    violet:['#4c1d95','#1e1b4b','#db2777'],
+    sunset:['#f97316','#ec4899','#6366f1'],
+    ocean:['#0284c7','#0f766e','#1e1b4b'],
+    emerald:['#059669','#0d9488','#0f172a'],
+    gold:['#ca8a04','#9333ea','#14101f'],
+    slate:['#334155','#0f172a','#020617'],
+  };
+  box.innerHTML=`
+  <div class="row">
+    <div><label class="lbl">Window title</label><input type="text" id="csTitle" value="sandbox.js"></div>
+    <div class="narrow"><label class="lbl">Theme</label><select id="csTheme">
+      <option value="violet">Neon Violet</option><option value="sunset">Sunset Glow</option>
+      <option value="ocean">Deep Ocean</option><option value="emerald">Emerald Matrix</option>
+      <option value="gold">Wand Gold</option><option value="slate">Minimal Slate</option>
+    </select></div>
+    <div class="narrow"><label class="lbl">Padding: <span id="csPadVal">48</span>px</label><input type="range" id="csPad" min="20" max="96" value="48"></div>
+    <div class="narrow"><label class="lbl">Font: <span id="csFsVal">15</span>px</label><input type="range" id="csFs" min="12" max="22" value="15"></div>
+  </div>
+  <label class="lbl" style="margin-top:12px">Code snippet</label>
+  <textarea id="csCode" class="code-editor" spellcheck="false">// Zero-upload local pipeline (wand-sdk MIT)
+const clean = await wand.pipeline.runText(
+  [{ id: "trim" }, { id: "dedupe" }, { id: "sort-az" }],
+  messyInput
+);
+console.log("0 bytes uploaded:", clean);</textarea>
+  <div class="btns">
+    <button class="btn primary" id="csDl">⬇ Download 2× Retina PNG</button>
+    <button class="btn" id="csCopyImg">📋 Copy PNG to clipboard</button>
+  </div>
+  <div style="margin-top:12px;overflow:auto"><canvas id="csCanvas" style="max-width:100%;border-radius:12px;border:1px solid var(--line)"></canvas></div>`;
+
+  const tokenize=line=>{
+    const out=[];let i=0;
+    const rx=/\/\/.*$|"(?:\\.|[^"])*"|'(?:\\.|[^'])*'|`(?:\\.|[^`])*`|\b(?:const|let|var|async|await|return|function|if|else|for|of|import|export|from|new|try|catch|true|false|null|SELECT|FROM|WHERE)\b|\b\d+(?:\.\d+)?\b/g;
+    let m;
+    while((m=rx.exec(line))){
+      if(m.index>i)out.push({t:line.slice(i,m.index),c:'#e2e8f0'});
+      const tok=m[0];
+      const col=tok.startsWith('//')?'#64748b':/^["'`]/.test(tok)?'#4ade80':/^\d/.test(tok)?'#f5c542':'#c084fc';
+      out.push({t:tok,c:col});i=m.index+tok.length;
+    }
+    if(i<line.length)out.push({t:line.slice(i),c:'#e2e8f0'});
+    return out;
+  };
+  const render=()=>{
+    const code=$('#csCode').value.replace(/\t/g,'  '),title=$('#csTitle').value,pad=+$('#csPad').value,fs=+$('#csFs').value;
+    $('#csPadVal').textContent=pad;$('#csFsVal').textContent=fs;
+    const lines=code.split('\n'),lh=Math.round(fs*1.65),dpr=2;
+    const cv=$('#csCanvas'),ctx=cv.getContext('2d');
+    ctx.font=`500 ${fs}px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace`;
+    const maxLineW=Math.max(320,...lines.map(l=>ctx.measureText(l).width));
+    const cardW=Math.ceil(maxLineW+56),cardH=46+lines.length*lh+24;
+    const W=cardW+pad*2,H=cardH+pad*2;
+    cv.width=W*dpr;cv.height=H*dpr;cv.style.width=W+'px';
+    ctx.scale(dpr,dpr);
+    const cols=THEMES[$('#csTheme').value]||THEMES.violet;
+    const grad=ctx.createLinearGradient(0,0,W,H);
+    grad.addColorStop(0,cols[0]);grad.addColorStop(0.55,cols[1]);grad.addColorStop(1,cols[2]);
+    ctx.fillStyle=grad;ctx.fillRect(0,0,W,H);
+    // macOS window card
+    ctx.save();
+    ctx.shadowColor='rgba(0,0,0,0.48)';ctx.shadowBlur=32;ctx.shadowOffsetY=14;
+    ctx.fillStyle='rgba(15,12,26,0.92)';ctx.beginPath();ctx.roundRect(pad,pad,cardW,cardH,14);ctx.fill();
+    ctx.restore();
+    ctx.strokeStyle='rgba(255,255,255,0.14)';ctx.lineWidth=1;ctx.beginPath();ctx.roundRect(pad,pad,cardW,cardH,14);ctx.stroke();
+    // traffic lights
+    [['#ff5f56',0],['#ffbd2e',20],['#27c93f',40]].forEach(([c,dx])=>{
+      ctx.fillStyle=c;ctx.beginPath();ctx.arc(pad+20+dx,pad+22,5.5,0,Math.PI*2);ctx.fill();
+    });
+    if(title){
+      ctx.fillStyle='rgba(203,213,225,0.7)';ctx.font='600 13px system-ui,sans-serif';ctx.textAlign='center';
+      ctx.fillText(title,pad+cardW/2,pad+26);ctx.textAlign='left';
+    }
+    ctx.font=`500 ${fs}px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace`;
+    lines.forEach((line,idx)=>{
+      let x=pad+24,y=pad+58+idx*lh;
+      for(const seg of tokenize(line)){ctx.fillStyle=seg.c;ctx.fillText(seg.t,x,y);x+=ctx.measureText(seg.t).width;}
+    });
+  };
+  ['csCode','csTitle','csTheme','csPad','csFs'].forEach(id=>$('#'+id).addEventListener(id==='csTheme'?'change':'input',render));
+  $('#csDl').addEventListener('click',()=>$('#csCanvas').toBlob(b=>download(($('#csTitle').value||'code')+'.png',b),'image/png'));
+  $('#csCopyImg').addEventListener('click',()=>$('#csCanvas').toBlob(async b=>{
+    try{await navigator.clipboard.write([new ClipboardItem({'image/png':b})]);toast('Copied PNG ✓');}
+    catch{toast('Clipboard image copy not supported here — use Download PNG');}
+  },'image/png'));
+  render();
+};
+
+IMPL['contrast-tailwind']=()=>{
+  const TW=[
+    ['slate-50','#f8fafc'],['slate-200','#e2e8f0'],['slate-400','#94a3b8'],['slate-600','#475569'],['slate-800','#1e293b'],['slate-950','#020617'],
+    ['red-400','#f87171'],['red-500','#ef4444'],['red-600','#dc2626'],['orange-500','#f97316'],['amber-400','#fbbf24'],['yellow-400','#facc15'],
+    ['lime-500','#84cc16'],['green-400','#4ade80'],['green-500','#22c55e'],['emerald-500','#10b981'],['teal-500','#14b8a6'],['cyan-400','#22d3ee'],
+    ['sky-500','#0ea5e9'],['blue-500','#3b82f6'],['blue-600','#2563eb'],['indigo-500','#6366f1'],['indigo-600','#4f46e5'],
+    ['violet-400','#a78bfa'],['violet-500','#8b5cf6'],['purple-600','#9333ea'],['fuchsia-500','#d946ef'],['pink-500','#ec4899'],['rose-500','#f43f5e'],
+  ];
+  const hex2rgb=h=>{const c=h.replace('#','');const n=parseInt(c.length===3?c.split('').map(x=>x+x).join(''):c,16);return[(n>>16)&255,(n>>8)&255,n&255];};
+  const lum=([r,g,b])=>{const f=v=>{v/=255;return v<=0.03928?v/12.92:Math.pow((v+0.055)/1.055,2.4);};return 0.2126*f(r)+0.7152*f(g)+0.0722*f(b);};
+  box.innerHTML=`
+  <div class="row">
+    <div class="narrow"><label class="lbl">Foreground</label><div style="display:flex;gap:8px"><input type="color" id="ctFg" value="#f5c542"><input type="text" id="ctFgHex" value="#f5c542"></div></div>
+    <div class="narrow"><label class="lbl">Background</label><div style="display:flex;gap:8px"><input type="color" id="ctBg" value="#14101f"><input type="text" id="ctBgHex" value="#14101f"></div></div>
+    <div style="flex:0 0 auto"><button class="btn" id="ctSwap">⇄ Swap</button></div>
+  </div>
+  <div id="ctPreview" style="margin:16px 0;padding:22px;border-radius:14px;border:1px solid var(--line)">
+    <strong style="font-size:24px;display:block">The quick brown fox jumps over the lazy dog.</strong>
+    <p style="margin:8px 0 0;font-size:15px">Normal body text preview — check readability across WCAG 2.1 AA and AAA thresholds.</p>
+  </div>
+  <div class="stats" id="ctStats"></div>
+  <label class="lbl">Nearest Tailwind CSS Colors (Foreground)</label>
+  <div class="swatches" id="ctTw"></div>`;
+  const render=()=>{
+    const fg=$('#ctFgHex').value.trim(),bg=$('#ctBgHex').value.trim();
+    if(!/^#[0-9a-f]{6}$/i.test(fg)||!/^#[0-9a-f]{6}$/i.test(bg))return;
+    $('#ctFg').value=fg;$('#ctBg').value=bg;
+    $('#ctPreview').style.color=fg;$('#ctPreview').style.background=bg;
+    const l1=lum(hex2rgb(fg)),l2=lum(hex2rgb(bg));
+    const ratio=(Math.max(l1,l2)+0.05)/(Math.min(l1,l2)+0.05);
+    const badge=ok=>ok?'<span class="ok">PASS ✓</span>':'<span class="err">FAIL ✕</span>';
+    $('#ctStats').innerHTML=`
+      <div class="stat"><b>${ratio.toFixed(2)}:1</b><span>Contrast Ratio</span></div>
+      <div class="stat"><b>${badge(ratio>=4.5)}</b><span>AA Normal (4.5)</span></div>
+      <div class="stat"><b>${badge(ratio>=3)}</b><span>AA Large (3.0)</span></div>
+      <div class="stat"><b>${badge(ratio>=7)}</b><span>AAA Normal (7.0)</span></div>`;
+    const rgb=hex2rgb(fg);
+    const nearest=TW.map(([name,hex])=>{const t=hex2rgb(hex);return{name,hex,d:Math.hypot(rgb[0]-t[0],rgb[1]-t[1],rgb[2]-t[2])};}).sort((a,b)=>a.d-b.d).slice(0,5);
+    $('#ctTw').innerHTML=nearest.map(x=>`<div class="swatch" data-hex="${x.hex}" style="background:${x.hex};color:${lum(hex2rgb(x.hex))>0.38?'#111':'#fff'}">${x.name}<br>${x.hex}</div>`).join('');
+    $$('#ctTw .swatch').forEach(s=>s.addEventListener('click',()=>copyText(s.dataset.hex)));
+  };
+  $('#ctFg').addEventListener('input',e=>{$('#ctFgHex').value=e.target.value;render();});
+  $('#ctBg').addEventListener('input',e=>{$('#ctBgHex').value=e.target.value;render();});
+  $('#ctFgHex').addEventListener('input',render);$('#ctBgHex').addEventListener('input',render);
+  $('#ctSwap').addEventListener('click',()=>{const a=$('#ctFgHex').value;$('#ctFgHex').value=$('#ctBgHex').value;$('#ctBgHex').value=a;render();});
+  render();
+};
+
+IMPL['invisible-chars']=()=>{
+  const SAMPLE='const\u00A0apiKey = "sk_live_\u200B12345\uFEFF"; // \u202Ehidden bidi & ZWSP!';
+  box.innerHTML=`
+  <label class="lbl">Paste suspicious text or code</label>
+  <textarea id="invIn" spellcheck="false"></textarea>
+  <div class="btns">
+    <button class="btn primary" id="invClean">🧹 Copy sanitized text</button>
+    <button class="btn" id="invSample">Load sneaky sample</button>
+  </div>
+  <div id="invSummary" style="margin:10px 0"></div>
+  <label class="lbl">Highlighted View</label>
+  <div class="out" id="invView"></div>
+  <div id="invTable" style="margin-top:12px"></div>`;
+  const render=()=>{
+    const txt=$('#invIn').value;
+    const hits=window.wand.text.inspectInvisible(txt);
+    $('#invSummary').innerHTML=hits.length
+      ?`<span class="badge badge-warn">⚠ Found ${hits.length} invisible / special Unicode character${hits.length>1?'s':''}</span>`
+      :`<span class="badge badge-safe">✓ Clean — 0 hidden zero-width or Bidi characters</span>`;
+    let html='';let idx=0;
+    const hitMap=new Map(hits.map(h=>[h.index,h]));
+    for(const ch of txt){
+      const h=hitMap.get(idx);
+      html+=h?`<span class="inv-chip" title="${esc(h.name)}">${esc(h.codepoint)}</span>`:esc(ch);
+      idx++;
+    }
+    $('#invView').innerHTML=html;
+    $('#invTable').innerHTML=hits.length?`<table class="kv">${hits.map(h=>`<tr><td>Index ${h.index} · <code>${esc(h.codepoint)}</code></td><td>${esc(h.name)}</td></tr>`).join('')}</table>`:'';
+  };
+  $('#invIn').addEventListener('input',render);
+  $('#invSample').addEventListener('click',()=>{$('#invIn').value=SAMPLE;render();});
+  $('#invClean').addEventListener('click',()=>{
+    const clean=window.wand.text.stripInvisible($('#invIn').value);
+    $('#invIn').value=clean;render();copyText(clean);toast('Sanitized & copied ✓');
+  });
+  $('#invIn').value=SAMPLE;render();
 };
 IMPL['image-to-base64']=()=>{
   fileDrop(file=>{
@@ -1268,11 +1708,12 @@ IMPL['pipeline-builder']=()=>{
       ['🔗 Text → QR Card (Cross-Modal)',[{id:'trim'},{id:'text-to-qr',param:'280'},{id:'border',param:'20 | #ffffff'},{id:'round-corners',param:'24'}],[]],
       ['📧 Harvest emails',[{id:'extract-emails'},{id:'lower'},{id:'dedupe'},{id:'sort-az'}],[]],
       ['🔐 YAML → Minified JSON + SHA-256',[{id:'yaml-to-json'},{id:'json-minify'},{id:'sha256'}],[]],
+      ['🔍 JSON → JSONPath Extract',[{id:'jsonpath',param:'$..email'}],[]],
       ['🎛 Sandboxed JS + UI Control',[{id:'custom-js',param:'const lines = (await wand.run("trim", input)).split("\\n").filter(Boolean);\nreturn lines.map(l => (params.prefix || "- ") + (params.upper ? l.toUpperCase() : l)).join("\\n");'}],[{key:'prefix',label:'Line prefix',type:'text',default:'• '},{key:'upper',label:'UPPERCASE lines',type:'toggle',default:true}]],
     ],
     image:[
       ['🧑 Portrait cutout (AI)',[{id:'bg-remove-ai'},{id:'resize',param:'1200'}],[]],
-      ['🛍 Product shot',[{id:'bg-remove-solid',param:'42'},{id:'resize',param:'1200'},{id:'border',param:'24 | #ffffff'}],[]],
+      ['🛍 Product shot + Watermark',[{id:'bg-remove-solid',param:'42'},{id:'resize',param:'1200'},{id:'watermark',param:'wandtools.com | 35 | corner'}],[]],
       ['📱 Social square',[{id:'crop-square'},{id:'resize',param:'1080'},{id:'saturate',param:'130'}],[]],
       ['📐 Image → Metadata JSON (Cross-Modal)',[{id:'resize',param:'1200'},{id:'img-info'},{id:'json-format'}],[]],
     ],
@@ -1975,6 +2416,12 @@ PAGES['community']=()=>{
     {manifestVersion:1,name:'🔑 JWT Payload Inspector',author:'wandtools',description:'Decode a JWT payload into indented JSON locally — token never leaves your tab.',tags:['dev','security','jwt'],inputType:'text',outputType:'json',
      sampleInput:sampleJwt,
      blocks:[{id:'trim'},{id:'jwt-payload'}]},
+    {manifestVersion:1,name:'🔍 API JSONPath Extractor',author:'wandtools',description:'Pull nested fields (e.g. $..email) out of any JSON response locally.',tags:['dev','json','jsonpath'],inputType:'text',outputType:'text',
+     sampleInput:'{"team":[{"name":"Ada","email":"ada@acme.dev"},{"name":"Linus","email":"linus@acme.dev"}]}',
+     blocks:[{id:'jsonpath',param:'$..email'}]},
+    {manifestVersion:1,name:'🗜 Gzip → Base64 Payload',author:'wandtools',description:'Compress JSON or text with Gzip and Base64-encode locally (CyberChef-style).',tags:['dev','compression','cyberchef'],inputType:'text',outputType:'text',
+     sampleInput:'{"event":"deploy","zeroUploads":true,"primitives":51}',
+     blocks:[{id:'json-minify'},{id:'gzip-b64'}]},
     {manifestVersion:1,name:'📧 Email Harvester',author:'wandtools',description:'Extract unique sorted emails from logs, notes, or HTML.',tags:['text','extract'],inputType:'text',outputType:'text',
      sampleInput:'Reach Alice@Acme.dev, ops@wandtools.com, or alice@acme.dev today.',
      blocks:[{id:'extract-emails'},{id:'lower'},{id:'dedupe'},{id:'sort-az'}]},

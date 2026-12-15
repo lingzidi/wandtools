@@ -1,6 +1,6 @@
 # WandTools (`wandtools.com`)
 
-**A local-first, programmable browser workbench — 44 zero-upload primitives, cross-modal pipelines, standalone offline HTML export, interactive Trials, and a zero-dependency MIT SDK.**
+**A local-first, programmable browser workbench — 51 zero-upload primitives (including local PNG-8 TinyPNG quantization, AES-GCM, Gzip, JSON→TS/Zod, X.509 SSL, SQL, Code Screenshots & offline QR), cross-modal pipelines, standalone offline HTML export, interactive Trials, and a zero-dependency MIT SDK.**
 
 No sign-up. No server receiving your JWTs, configs, logs, or photos. Everything computes in your browser.
 
@@ -23,7 +23,7 @@ No sign-up. No server receiving your JWTs, configs, logs, or photos. Everything 
 
 ## Three Isolated Spaces, One Local Engine
 
-- **Workbench** (`/`) — Calm, zero-distraction access to 41 global developer, text, security, design, and image primitives (including offline QR Code, YAML ⇄ JSON, HMAC-SHA256 Webhook Verifier, and lossless JPEG EXIF Stripper) + the **Cross-Modal Pipeline Builder** with declarative UI control designer, batch multi-image ZIP export, and standalone offline HTML export. (Regional Hong Kong utilities live cleanly under `/collections/hk/`.)
+- **Workbench** (`/`) — Calm, zero-distraction access to 48 global developer, text, security, design, and image primitives (including Local TinyPNG PNG-8 quantization with Before/After slider & Target KB mode, JSON → TS/Zod/Schema, Gzip & AES-256-GCM, X.509 SSL Decoder, SQL Formatter, Code Screenshot Studio, WCAG Contrast & Tailwind Matcher, Invisible Char Inspector, offline QR Code, YAML ⇄ JSON, HMAC-SHA256 Webhook Verifier, and lossless JPEG EXIF Stripper) + the **Cross-Modal Pipeline Builder** with declarative UI control designer, Watermark primitive, batch multi-image ZIP export, and standalone offline HTML export. (Regional Hong Kong utilities live cleanly under `/collections/hk/`.)
 - **Trials** (`/trials/`) — Daily Trial + state-one → state-two block and JS code-golf puzzles, plus a **Custom Puzzle Creator** (`#puzzle=...`) with shareable score cards.
 - **Community** (`/community/`) — Portable micro-apps packaged as typed manifests. Run inline with host-rendered declarative UI controls, export any tool as a single offline `.html` file, inspect source & trust badges, fork into Workbench, or share via stateless compressed URL.
 - **SDK** (`/sdk/`) — Live docs, interactive sandbox security probe, and npm-ready package (`packages/wand-sdk/`).
