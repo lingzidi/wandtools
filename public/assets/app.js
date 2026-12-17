@@ -416,7 +416,7 @@ IMPL['exif-stripper']=()=>{
 };
 IMPL['qr-generator']=()=>{
   box.innerHTML=`
-  <label class="lbl">Text, URL, or Wi-Fi string (max 134 UTF-8 bytes, 100% offline)</label>
+  <label class="lbl">Text, URL, or Wi-Fi string (max 2,953 UTF-8 bytes, 100% offline)</label>
   <textarea id="qrText" style="min-height:86px" spellcheck="false">https://wandtools.com</textarea>
   <div class="row" style="margin-top:12px">
     <div><label class="lbl">Size: <span id="qrSzVal">280</span>px</label><input type="range" id="qrSz" min="160" max="512" step="16" value="280"></div>
@@ -3100,8 +3100,8 @@ IMPL['text-to-url']=()=>{
   <label class="lbl">Title (optional)</label>
   <input type="text" id="shareTitle" placeholder="e.g. Meeting notes 12/17">
   <label class="lbl" style="margin-top:14px">Text to share</label>
-  <textarea id="shareText" style="min-height:190px" placeholder="Paste or type anything — notes, a poem, instructions, a long message…">你好！呢段文字冇上傳去任何伺服器，佢成段壓縮咗入條連結入面。
-邊個開條 link，邊個就喺自己瀏覽器解碼睇到。</textarea>
+  <textarea id="shareText" style="min-height:190px" placeholder="Paste or type anything — notes, a poem, instructions, a long message…">Hello! This text was never uploaded to any server — it is compressed inside the link itself.
+Whoever opens the link decodes and reads it right in their own browser.</textarea>
   <div class="row" style="margin-top:12px">
     <div><label class="lbl">Password (optional, AES-256-GCM)</label>
     <input type="password" id="sharePw" placeholder="Leave empty for a plain link" autocomplete="new-password"></div>
@@ -3137,7 +3137,7 @@ IMPL['text-to-url']=()=>{
          :link.length>2000?' · long link — fine for email/browser, some chat apps may wrap it':' · compact enough for chat apps');
       try{
         $('#qrWrap').innerHTML=window.wand.qr.toSvg(link,220)+'<p style="color:var(--muted);font-size:13px">Scan to open</p>';
-      }catch{$('#qrWrap').innerHTML='<p style="color:var(--muted);font-size:13px">Link too long for a QR code.</p>';}
+      }catch{$('#qrWrap').innerHTML='<p style="color:var(--muted);font-size:13px">Link too long for a QR code (over 2,953 characters) — shorten the text.</p>';}
     }catch(e){meta.innerHTML='<span style="color:var(--red)">'+esc(e.message)+'</span>';}
   };
   const queue=()=>{clearTimeout(timer);timer=setTimeout(generate,250);};

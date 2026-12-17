@@ -181,15 +181,126 @@ function jsonToYaml(val, indent = 0) {
   }).join('\n');
 }
 
-/* ---------- 0b. Pure Local ISO/IEC 18004 QR Code Encoder (V1–V6, ECC-L) ---------- */
-const QR_SPEC = [
-  null,
-  { size: 21, dataPerBlock: 19, ecPerBlock: 7, blocks: 1, align: [] },
-  { size: 25, dataPerBlock: 34, ecPerBlock: 10, blocks: 1, align: [6, 18] },
-  { size: 29, dataPerBlock: 55, ecPerBlock: 15, blocks: 1, align: [6, 22] },
-  { size: 33, dataPerBlock: 80, ecPerBlock: 20, blocks: 1, align: [6, 26] },
-  { size: 37, dataPerBlock: 108, ecPerBlock: 26, blocks: 1, align: [6, 30] },
-  { size: 41, dataPerBlock: 68, ecPerBlock: 18, blocks: 2, align: [6, 34] },
+/* ---------- 0b. Pure Local ISO/IEC 18004 QR Code Encoder (V1-V40, ECC-L, byte mode) ---------- */
+// EC block table (ISO/IEC 18004): per version, groups of [numBlocks, totalCodewordsPerBlock, dataCodewordsPerBlock]
+const QR_L = [null,
+  [[1,26,19]],
+  [[1,44,34]],
+  [[1,70,55]],
+  [[1,100,80]],
+  [[1,134,108]],
+  [[2,86,68]],
+  [[2,98,78]],
+  [[2,121,97]],
+  [[2,146,116]],
+  [[2,86,68],[2,87,69]],
+  [[4,101,81]],
+  [[2,116,92],[2,117,93]],
+  [[4,133,107]],
+  [[3,145,115],[1,146,116]],
+  [[5,109,87],[1,110,88]],
+  [[5,122,98],[1,123,99]],
+  [[1,135,107],[5,136,108]],
+  [[5,150,120],[1,151,121]],
+  [[3,141,113],[4,142,114]],
+  [[3,135,107],[5,136,108]],
+  [[4,144,116],[4,145,117]],
+  [[2,139,111],[7,140,112]],
+  [[4,151,121],[5,152,122]],
+  [[6,147,117],[4,148,118]],
+  [[8,132,106],[4,133,107]],
+  [[10,142,114],[2,143,115]],
+  [[8,152,122],[4,153,123]],
+  [[3,147,117],[10,148,118]],
+  [[7,146,116],[7,147,117]],
+  [[5,145,115],[10,146,116]],
+  [[13,145,115],[3,146,116]],
+  [[17,145,115]],
+  [[17,145,115],[1,146,116]],
+  [[13,145,115],[6,146,116]],
+  [[12,151,121],[7,152,122]],
+  [[6,151,121],[14,152,122]],
+  [[17,152,122],[4,153,123]],
+  [[4,152,122],[18,153,123]],
+  [[20,147,117],[4,148,118]],
+  [[19,148,118],[6,149,119]],
+];
+const QR_ALIGN = [null,[],
+  [6,18],
+  [6,22],
+  [6,26],
+  [6,30],
+  [6,34],
+  [6,22,38],
+  [6,24,42],
+  [6,26,46],
+  [6,28,50],
+  [6,30,54],
+  [6,32,58],
+  [6,34,62],
+  [6,26,46,66],
+  [6,26,48,70],
+  [6,26,50,74],
+  [6,30,54,78],
+  [6,30,56,82],
+  [6,30,58,86],
+  [6,34,62,90],
+  [6,28,50,72,94],
+  [6,26,50,74,98],
+  [6,30,54,78,102],
+  [6,28,54,80,106],
+  [6,32,58,84,110],
+  [6,30,58,86,114],
+  [6,34,62,90,118],
+  [6,26,50,74,98,122],
+  [6,30,54,78,102,126],
+  [6,26,52,78,104,130],
+  [6,30,56,82,108,134],
+  [6,34,60,86,112,138],
+  [6,30,58,86,114,142],
+  [6,34,62,90,118,146],
+  [6,30,54,78,102,126,150],
+  [6,24,50,76,102,128,154],
+  [6,28,54,80,106,132,158],
+  [6,32,58,84,110,136,162],
+  [6,26,54,82,110,138,166],
+  [6,30,58,86,114,142,170],
+];
+const QR_VERSION_INFO = [null,null,null,null,null,null,null,
+  31892,
+  34236,
+  39577,
+  42195,
+  48118,
+  51042,
+  55367,
+  58893,
+  63784,
+  68472,
+  70749,
+  76311,
+  79154,
+  84390,
+  87683,
+  92361,
+  96236,
+  102084,
+  102881,
+  110507,
+  110734,
+  117786,
+  119615,
+  126325,
+  127568,
+  133589,
+  136944,
+  141498,
+  145311,
+  150283,
+  152622,
+  158308,
+  161089,
+  167017,
 ];
 const GF_EXP = new Uint8Array(512);
 const GF_LOG = new Uint8Array(256);
@@ -228,15 +339,16 @@ function qrFormatBits(mask) {
 }
 function qrEncodeMatrix(text) {
   const bytes = new TextEncoder().encode(String(text));
-  let ver = 0;
-  for (let v = 1; v < QR_SPEC.length; v++) {
-    if (bytes.length + 2 <= QR_SPEC[v].dataPerBlock * QR_SPEC[v].blocks) { ver = v; break; }
+  let ver = 0, totalData = 0;
+  for (let v = 1; v <= 40; v++) {
+    const cap = QR_L[v].reduce((s, [n, , d]) => s + n * d, 0);
+    const countBits = v <= 9 ? 8 : 16;
+    if (4 + countBits + bytes.length * 8 <= cap * 8) { ver = v; totalData = cap; break; }
   }
-  if (!ver) throw new Error('QR payload too long for offline v1–v6 encoder (max 134 UTF-8 bytes)');
-  const spec = QR_SPEC[ver], totalData = spec.dataPerBlock * spec.blocks;
+  if (!ver) throw new Error('QR payload too long (max 2,953 UTF-8 bytes at ECC-L)');
   const bits = [];
   const pushBits = (val, len) => { for (let i = len - 1; i >= 0; i--) bits.push((val >>> i) & 1); };
-  pushBits(0b0100, 4); pushBits(bytes.length, 8);
+  pushBits(0b0100, 4); pushBits(bytes.length, ver <= 9 ? 8 : 16);
   for (const b of bytes) pushBits(b, 8);
   for (let i = 0; i < 4 && bits.length < totalData * 8; i++) bits.push(0);
   while (bits.length % 8 !== 0) bits.push(0);
@@ -247,14 +359,19 @@ function qrEncodeMatrix(text) {
   let padIdx = 0;
   while (codewords.length < totalData) codewords.push(padIdx++ % 2 === 0 ? 0xec : 0x11);
   const dataBlocks = [], ecBlocks = [];
-  for (let b = 0; b < spec.blocks; b++) {
-    const slice = codewords.slice(b * spec.dataPerBlock, (b + 1) * spec.dataPerBlock);
-    dataBlocks.push(slice); ecBlocks.push(rsRemainder(slice, spec.ecPerBlock));
+  let offset = 0;
+  for (const [numBlocks, total, data] of QR_L[ver]) {
+    for (let b = 0; b < numBlocks; b++) {
+      const slice = codewords.slice(offset, offset + data); offset += data;
+      dataBlocks.push(slice); ecBlocks.push(rsRemainder(slice, total - data));
+    }
   }
   const stream = [];
-  for (let i = 0; i < spec.dataPerBlock; i++) for (const blk of dataBlocks) stream.push(blk[i]);
-  for (let i = 0; i < spec.ecPerBlock; i++) for (const blk of ecBlocks) stream.push(blk[i]);
-  const N = spec.size;
+  const maxData = Math.max(...dataBlocks.map(b => b.length));
+  for (let i = 0; i < maxData; i++) for (const blk of dataBlocks) if (i < blk.length) stream.push(blk[i]);
+  const ecLen = ecBlocks[0].length;
+  for (let i = 0; i < ecLen; i++) for (const blk of ecBlocks) stream.push(blk[i]);
+  const N = 17 + ver * 4;
   const mat = Array.from({ length: N }, () => new Int8Array(N));
   const isFn = Array.from({ length: N }, () => new Uint8Array(N));
   const setFn = (r, c, v) => { if (r >= 0 && r < N && c >= 0 && c < N) { mat[r][c] = v ? 1 : 0; isFn[r][c] = 1; } };
@@ -266,11 +383,22 @@ function qrEncodeMatrix(text) {
     }
   };
   drawFinder(0, 0); drawFinder(0, N - 7); drawFinder(N - 7, 0);
-  for (let i = 8; i < N - 8; i++) { setFn(6, i, i % 2 === 0); setFn(i, 6, i % 2 === 0); }
-  for (const r of spec.align) for (const c of spec.align) {
-    if (isFn[r][c]) continue;
+  for (const r of QR_ALIGN[ver]) for (const c of QR_ALIGN[ver]) {
+    if ((r <= 8 && c <= 8) || (r <= 8 && c >= N - 9) || (r >= N - 9 && c <= 8)) continue;
     for (let dr = -2; dr <= 2; dr++) for (let dc = -2; dc <= 2; dc++)
       setFn(r + dr, c + dc, Math.max(Math.abs(dr), Math.abs(dc)) !== 1);
+  }
+  for (let i = 8; i < N - 8; i++) {
+    if (!isFn[6][i]) setFn(6, i, i % 2 === 0);
+    if (!isFn[i][6]) setFn(i, 6, i % 2 === 0);
+  }
+  if (ver >= 7) {
+    const vinfo = QR_VERSION_INFO[ver];
+    for (let i = 0; i < 18; i++) {
+      const bit = (vinfo >>> i) & 1;
+      setFn(Math.floor(i / 3), N - 11 + (i % 3), bit);
+      setFn(N - 11 + (i % 3), Math.floor(i / 3), bit);
+    }
   }
   for (let i = 0; i <= 8; i++) if (i !== 6) { isFn[8][i] = 1; isFn[i][8] = 1; }
   for (let i = N - 8; i < N; i++) { isFn[8][i] = 1; isFn[i][8] = 1; }
