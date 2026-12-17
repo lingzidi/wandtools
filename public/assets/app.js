@@ -3059,8 +3059,22 @@ IMPL['text-to-url']=()=>{
     const[,kind,payload]=payloadMatch;
     if(kind==='d'){
       box.innerHTML='<p style="color:var(--muted)">Decoding shared text…</p>';
-      window.wand.crypto.gunzipFromBase64(window.wand.util.fromBase64Url(payload))
-        .then(json=>renderShared(JSON.parse(json)))
+      (async()=>{
+        // Capped decompression: a crafted link must not gzip-bomb the tab.
+        const bytes=Uint8Array.from(atob(window.wand.util.fromBase64Url(payload)),c=>c.charCodeAt(0));
+        const ds=new DecompressionStream('gzip');
+        const w=ds.writable.getWriter(); w.write(bytes); w.close();
+        const reader=ds.readable.getReader(); const chunks=[]; let total=0;
+        for(;;){const{done,value}=await reader.read(); if(done)break;
+          total+=value.length; if(total>2*1024*1024)throw new Error('too large');
+          chunks.push(value);}
+        const buf=new Uint8Array(total); let off=0;
+        for(const c of chunks){buf.set(c,off);off+=c.length;}
+        return new TextDecoder().decode(buf);
+      })()
+        .then(json=>{const d=JSON.parse(json);
+          if(typeof d.text!=='string'||d.text.length>1024*1024)throw new Error('bad payload');
+          renderShared({title:typeof d.title==='string'?d.title.slice(0,200):'',text:d.text});})
         .catch(()=>{box.innerHTML='<p class="err">This share link is damaged or truncated — ask the sender to copy the full link.</p>';});
       return;
     }
@@ -3073,7 +3087,9 @@ IMPL['text-to-url']=()=>{
     const unlock=async()=>{
       try{
         const json=await window.wand.crypto.decryptAesGcm(payload,$('#unlockPw').value);
-        renderShared(JSON.parse(json));
+        const d=JSON.parse(json);
+        if(typeof d.text!=='string'||d.text.length>1024*1024)throw new Error('Bad payload');
+        renderShared({title:typeof d.title==='string'?d.title.slice(0,200):'',text:d.text});
       }catch(e){$('#unlockErr').textContent=e.message;}
     };
     $('#unlockBtn').addEventListener('click',unlock);
