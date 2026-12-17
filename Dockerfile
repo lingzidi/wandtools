@@ -2,9 +2,7 @@
 #   docker run -p 8080:80 ghcr.io/lingzidi/wandtools
 FROM node:20-alpine AS build
 WORKDIR /app
-COPY package.json ./
-COPY scripts/ scripts/
-COPY public/ public/
+COPY . .
 RUN node scripts/build.mjs
 
 FROM nginx:alpine
