@@ -3036,6 +3036,101 @@ PAGES['embed']=async()=>{
   exec();
 };
 
+
+IMPL['text-to-url']=()=>{
+  window.addEventListener('hashchange',()=>location.reload());
+  const hash=location.hash;
+  const payloadMatch=hash.match(/#([de])=([\w.\-]+)/);
+  const renderShared=(data)=>{
+    box.innerHTML=`
+    <p style="color:var(--muted);margin-top:0">📩 Someone shared this text with you via link. It was decoded locally — it never touched a server.</p>
+    ${data.title?`<h2 style="margin:6px 0 12px">${esc(data.title)}</h2>`:''}
+    <div class="out" id="sharedText" style="font-family:inherit;font-size:16px;line-height:1.7"></div>
+    <div class="btns">
+      <button class="btn primary" id="copyShared">Copy text</button>
+      <button class="btn" id="dlShared">Download .txt</button>
+      <a class="btn" href="/tools/text-to-url/" style="text-decoration:none">✍ Create your own link</a>
+    </div>`;
+    $('#sharedText').textContent=data.text;
+    $('#copyShared').addEventListener('click',()=>copyText(data.text));
+    $('#dlShared').addEventListener('click',()=>download((data.title||'shared-text')+'.txt',data.text));
+  };
+  if(payloadMatch){
+    const[,kind,payload]=payloadMatch;
+    if(kind==='d'){
+      box.innerHTML='<p style="color:var(--muted)">Decoding shared text…</p>';
+      window.wand.crypto.gunzipFromBase64(window.wand.util.fromBase64Url(payload))
+        .then(json=>renderShared(JSON.parse(json)))
+        .catch(()=>{box.innerHTML='<p class="err">This share link is damaged or truncated — ask the sender to copy the full link.</p>';});
+      return;
+    }
+    box.innerHTML=`
+    <p style="color:var(--muted);margin-top:0">🔒 This shared text is password-encrypted (AES-256-GCM). Enter the password the sender gave you — decryption happens in your browser.</p>
+    <div class="row"><div><label class="lbl">Password</label>
+    <input type="password" id="unlockPw" autocomplete="off"></div></div>
+    <div class="btns"><button class="btn primary" id="unlockBtn">Unlock</button></div>
+    <p class="err" id="unlockErr"></p>`;
+    const unlock=async()=>{
+      try{
+        const json=await window.wand.crypto.decryptAesGcm(payload,$('#unlockPw').value);
+        renderShared(JSON.parse(json));
+      }catch(e){$('#unlockErr').textContent=e.message;}
+    };
+    $('#unlockBtn').addEventListener('click',unlock);
+    $('#unlockPw').addEventListener('keydown',e=>{if(e.key==='Enter')unlock();});
+    return;
+  }
+  box.innerHTML=`
+  <label class="lbl">Title (optional)</label>
+  <input type="text" id="shareTitle" placeholder="e.g. Meeting notes 12/17">
+  <label class="lbl" style="margin-top:14px">Text to share</label>
+  <textarea id="shareText" style="min-height:190px" placeholder="Paste or type anything — notes, a poem, instructions, a long message…">你好！呢段文字冇上傳去任何伺服器，佢成段壓縮咗入條連結入面。
+邊個開條 link，邊個就喺自己瀏覽器解碼睇到。</textarea>
+  <div class="row" style="margin-top:12px">
+    <div><label class="lbl">Password (optional, AES-256-GCM)</label>
+    <input type="password" id="sharePw" placeholder="Leave empty for a plain link" autocomplete="new-password"></div>
+  </div>
+  <label class="lbl" style="margin-top:16px">Your share link</label>
+  <textarea id="shareLink" readonly style="min-height:74px;font-size:13px"></textarea>
+  <p id="linkMeta" style="color:var(--muted)"></p>
+  <div class="btns">
+    <button class="btn primary" id="copyLink">🔗 Copy link</button>
+    <button class="btn" id="openLink">Preview</button>
+  </div>
+  <div id="qrWrap" style="text-align:center"></div>
+  <p style="color:var(--muted)">How it works: the text is gzip-compressed and encoded into the link's <code>#fragment</code>, which browsers never send to servers. Honest limits: anyone with the link can read it, there is no expiry or delete button (the link <em>is</em> the document), and very long texts make very long links that some chat apps truncate. For sensitive text, set a password and share it through a different channel.</p>`;
+  let timer=null;
+  const generate=async()=>{
+    const text=$('#shareText').value,title=$('#shareTitle').value.trim(),pw=$('#sharePw').value;
+    const linkEl=$('#shareLink'),meta=$('#linkMeta');
+    if(!text){linkEl.value='';meta.textContent='';$('#qrWrap').innerHTML='';return;}
+    try{
+      const json=JSON.stringify({v:1,title,text});
+      let link;
+      if(pw){
+        link=location.origin+'/tools/text-to-url/#e='+await window.wand.crypto.encryptAesGcm(json,pw);
+      }else{
+        const gz=await window.wand.crypto.gzipToBase64(json);
+        link=location.origin+'/tools/text-to-url/#d='+window.wand.util.toBase64Url(gz);
+      }
+      linkEl.value=link;
+      const ratio=Math.round((1-link.length/(text.length+60))*100);
+      meta.innerHTML=`Link length: <strong>${link.length.toLocaleString()}</strong> characters`+
+        (pw?' · 🔒 password-encrypted':` · gzip saved ~${Math.max(0,ratio)}% vs raw`)+
+        (link.length>8000?' · <span style="color:var(--red);font-weight:700">very long — some apps will truncate it; shorten the text or split it</span>'
+         :link.length>2000?' · long link — fine for email/browser, some chat apps may wrap it':' · compact enough for chat apps');
+      try{
+        $('#qrWrap').innerHTML=window.wand.qr.toSvg(link,220)+'<p style="color:var(--muted);font-size:13px">Scan to open</p>';
+      }catch{$('#qrWrap').innerHTML='<p style="color:var(--muted);font-size:13px">Link too long for a QR code.</p>';}
+    }catch(e){meta.innerHTML='<span style="color:var(--red)">'+esc(e.message)+'</span>';}
+  };
+  const queue=()=>{clearTimeout(timer);timer=setTimeout(generate,250);};
+  ['shareTitle','shareText','sharePw'].forEach(id=>$('#'+id).addEventListener('input',queue));
+  $('#copyLink').addEventListener('click',()=>copyText($('#shareLink').value));
+  $('#openLink').addEventListener('click',()=>{if($('#shareLink').value)window.open($('#shareLink').value,'_blank');});
+  generate();
+};
+
 /* ---------- dispatch ---------- */
 const page=document.body.dataset.page;
 if(page&&PAGES[page]){try{PAGES[page]();}catch(e){console.error(e);}}
