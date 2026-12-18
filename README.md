@@ -3,7 +3,9 @@
 ![WandTools — a local-first, programmable browser workbench: 51 zero-upload primitives, composable pipelines, MIT SDK](docs/images/banner.svg)
 
 [![CI](https://github.com/lingzidi/wandtools/actions/workflows/ci.yml/badge.svg)](https://github.com/lingzidi/wandtools/actions/workflows/ci.yml)
-[![npm version](https://img.shields.io/npm/v/wand-sdk?label=wand-sdk&color=f5c542)](https://www.npmjs.com/package/wand-sdk)
+[![npm version](https://img.shields.io/npm/v/wand-sdk?label=wand-sdk%20npm&color=f5c542)](https://www.npmjs.com/package/wand-sdk)
+[![PyPI version](https://img.shields.io/pypi/v/wand-sdk?label=wand-sdk%20PyPI&color=4dd8ff)](https://pypi.org/project/wand-sdk/)
+[![Docker](https://img.shields.io/badge/Docker-ghcr.io%2Flingzidi%2Fwandtools-2496ed?logo=docker&logoColor=white)](https://github.com/lingzidi/wandtools/pkgs/container/wandtools)
 [![SDK License: MIT](https://img.shields.io/badge/SDK-MIT-4ade80.svg)](./LICENSE-sdk)
 [![Platform License: AGPL-3.0](https://img.shields.io/badge/Platform-AGPL--3.0-a78bfa.svg)](./LICENSE)
 
@@ -55,8 +57,18 @@ When running custom JavaScript or a shared community micro-app, WandTools enforc
 ## 5-Line SDK Quickstart (`wand-sdk`, MIT)
 
 ```sh
-npm install wand-sdk
+npm install wand-sdk        # JavaScript / TypeScript
+pip install wand-sdk        # Python (36 text blocks, JS-interoperable)
 ```
+
+### Self-host with Docker
+
+```sh
+docker run -p 8080:80 ghcr.io/lingzidi/wandtools:latest
+# then open http://localhost:8080
+```
+
+Multi-arch image (amd64 + arm64), static site served by nginx — the same zero-upload workbench, on your own machine or LAN.
 
 Or drop directly into any browser page:
 
