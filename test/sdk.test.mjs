@@ -7,7 +7,7 @@ const root = process.cwd();
 await import(pathToFileURL(path.join(root, 'public/assets/wand-sdk.js')).href);
 const wand = globalThis.wand;
 
-assert.equal(wand.version, '0.4.0');
+assert.equal(wand.version, '0.5.0');
 
 // 1. Text blocks + pipelines
 const cleaned = await wand.pipeline.runText(
@@ -131,6 +131,37 @@ const sneaky = 'hi\u200B\u00A0there\uFEFF';
 assert.equal(wand.text.inspectInvisible(sneaky).length, 3);
 assert.equal(wand.text.stripInvisible(sneaky), 'hi there');
 
+// 7b. Secret & PII Redactor (MIT primitive + pipeline block)
+const piiSample = [
+  'date=2026-12-18',
+  'openai=sk-proj-abc123def456ghi789jkl012',
+  'aws=AKIAIOSFODNN7EXAMPLE',
+  'gh=ghp_1234567890abcdefghij1234567890',
+  'jwt=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1MSJ9.abc123xyz789',
+  'email=alice@acme.dev',
+  'phone=+852 9123 4567',
+  'hkid=A123456(3)',
+  'card=4111-1111-1111-1111',
+  'ip=10.24.8.19',
+  'password=superSecret99',
+].join(' ');
+const redacted = wand.text.redactPii(piiSample);
+assert.ok(redacted.text.includes('date=2026-12-18'), 'Must not falsely redact ISO date');
+assert.ok(!redacted.text.includes('sk-proj-'), 'Should redact OpenAI key');
+assert.ok(!redacted.text.includes('AKIAIOSFODNN7EXAMPLE'), 'Should redact AWS key');
+assert.ok(!redacted.text.includes('ghp_12345'), 'Should redact GitHub token');
+assert.ok(!redacted.text.includes('eyJhbGci'), 'Should redact JWT');
+assert.ok(!redacted.text.includes('alice@acme.dev'), 'Should redact email');
+assert.ok(!redacted.text.includes('9123 4567'), 'Should redact phone');
+assert.ok(!redacted.text.includes('A123456(3)'), 'Should redact HKID');
+assert.ok(!redacted.text.includes('4111-1111-1111-1111'), 'Should redact Luhn credit card');
+assert.ok(!redacted.text.includes('10.24.8.19'), 'Should redact IPv4');
+assert.ok(redacted.text.includes('password=[REDACTED_KEY]'), 'Should preserve key name and redact password value');
+assert.ok(redacted.total >= 10, `Expected >=10 redactions, got ${redacted.total}`);
+
+const maskedOut = await wand.pipeline.runText([{ id: 'redact-pii', param: 'mask' }], 'mail=bob@test.org ip=192.168.1.5');
+assert.equal(maskedOut, 'mail=•••••••• ip=••••••••');
+
 // 8. Manifest validation, compressed links & Standalone HTML export
 const sampleManifest = {
   manifestVersion: 1,
@@ -150,6 +181,7 @@ assert.deepEqual(await wand.manifest.decodeLink(compressed), sampleManifest);
 assert.deepEqual(await wand.manifest.decodeLink(wand.manifest.encodeRecipe(sampleManifest)), sampleManifest);
 
 const sdkSrc = fs.readFileSync(path.join(root, 'public/assets/wand-sdk.js'), 'utf8');
+assert.ok(!/libheif|heic-to/i.test(sdkSrc), 'MIT wand-sdk.js must remain zero-dep and free of LGPL HEIC decoders');
 const standaloneHtml = wand.export.toStandaloneHtml(sampleManifest, sdkSrc);
 assert.ok(standaloneHtml.includes('<!doctype html>') && standaloneHtml.includes('100% Offline Standalone Micro-App'));
 
@@ -179,6 +211,9 @@ const sitemap = fs.readFileSync(path.join(root, 'dist/sitemap.xml'), 'utf8');
 for (const alt of ['tinypng', 'cyberchef', 'it-tools']) {
   assert.ok(fs.existsSync(path.join(root, 'dist/alternatives', alt, 'index.html')), `Missing /alternatives/${alt}/`);
   assert.ok(sitemap.includes(`/alternatives/${alt}/`), `Missing /alternatives/${alt}/ in sitemap.xml`);
+}
+for (const slug of ['pdf-merge-split', 'heic-converter', 'pii-redactor', 'image-resizer-cropper', 'image-ocr']) {
+  assert.ok(fs.existsSync(path.join(root, 'dist/tools', slug, 'index.html')), `Missing /tools/${slug}/`);
 }
 
 console.log('ALL WANDTOOLS SDK & BUILD TESTS PASSED ✓');

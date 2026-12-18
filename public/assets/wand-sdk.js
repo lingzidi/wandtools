@@ -1,6 +1,6 @@
 /*!
- * wand-sdk v0.4.0 — local-first primitives, typed I/O, PNG-8 quantization, AES-GCM, Gzip,
- * JSONPath, Codegen (TS/Zod/Schema), SQL, X.509 DER, QR, YAML, HMAC, EXIF, zero-trust sandbox & HTML export
+ * wand-sdk v0.5.0 — local-first primitives, typed I/O, PNG-8 quantization, AES-GCM, Gzip,
+ * JSONPath, Codegen (TS/Zod/Schema), SQL, X.509 DER, QR, YAML, HMAC, EXIF, PII Redactor, zero-trust sandbox & HTML export
  * Copyright (c) 2026 wandtools.com contributors
  * Licensed under the MIT License. See LICENSE-sdk.
  *
@@ -987,6 +987,64 @@ function stripInvisibleChars(str) {
   return out;
 }
 
+/* ---------- 0j. Secret & PII Redactor (pure JS, zero deps) ---------- */
+function luhnCheck(digits) {
+  let sum = 0, alt = false;
+  for (let i = digits.length - 1; i >= 0; i--) {
+    let n = digits.charCodeAt(i) - 48;
+    if (n < 0 || n > 9) return false;
+    if (alt) { n *= 2; if (n > 9) n -= 9; }
+    sum += n;
+    alt = !alt;
+  }
+  return sum > 0 && sum % 10 === 0;
+}
+
+function redactPii(input, opts = {}) {
+  const cfg = { keys: true, emails: true, phones: true, ids: true, cards: true, ips: true, mode: 'label', ...opts };
+  const counts = { keys: 0, emails: 0, cards: 0, ids: 0, ips: 0, phones: 0 };
+  const tok = (cat, lbl) => { counts[cat]++; return cfg.mode === 'mask' ? '••••••••' : `[REDACTED_${lbl}]`; };
+  let s = String(input ?? '');
+
+  if (cfg.keys) {
+    s = s.replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, () => tok('keys', 'KEY'));
+    s = s.replace(/\b(?:sk-(?:proj-|ant-|live_|test_)?[A-Za-z0-9_-]{16,}|(?:pk|rk)_(?:live|test)_[A-Za-z0-9]{16,}|whsec_[A-Za-z0-9]{16,})\b/g, () => tok('keys', 'KEY'));
+    s = s.replace(/\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g, () => tok('keys', 'KEY'));
+    s = s.replace(/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, () => tok('keys', 'KEY'));
+    s = s.replace(/\bAIza[0-9A-Za-z_-]{35}\b/g, () => tok('keys', 'KEY'));
+    s = s.replace(/\bxox[baprs]-[0-9A-Za-z-]{10,}\b/g, () => tok('keys', 'KEY'));
+    s = s.replace(/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, () => tok('keys', 'KEY'));
+    s = s.replace(/(\bBearer\s+)[A-Za-z0-9._~+/-]{16,}=*/gi, (_, p) => p + tok('keys', 'KEY'));
+    s = s.replace(/((?:password|passwd|secret|api[_-]?key|access[_-]?token)\s*[:=]\s*["']?)([^\s"',;}{]{6,})(["']?)/gi,
+      (full, pre, val, suf) => (val.includes('REDACTED_') || val === '••••••••') ? full : pre + tok('keys', 'KEY') + suf);
+  }
+  if (cfg.emails) {
+    s = s.replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, () => tok('emails', 'EMAIL'));
+  }
+  if (cfg.cards) {
+    s = s.replace(/\b(?:\d[ -]*?){13,19}\b/g, m => {
+      const d = m.replace(/\D/g, '');
+      return (d.length >= 13 && d.length <= 19 && luhnCheck(d)) ? tok('cards', 'CARD') : m;
+    });
+  }
+  if (cfg.ids) {
+    s = s.replace(/\b[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx]\b/g, () => tok('ids', 'ID'));
+    s = s.replace(/\b\d{3}-\d{2}-\d{4}\b/g, () => tok('ids', 'ID'));
+    s = s.replace(/\b[A-Z]{1,2}\d{6}\(?[0-9A]\)?/g, () => tok('ids', 'ID'));
+  }
+  if (cfg.ips) {
+    s = s.replace(/\b(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\b/g, () => tok('ips', 'IP'));
+  }
+  if (cfg.phones) {
+    s = s.replace(/(?:\+\d{1,3}[\s.-]?)?(?:\(\d{2,4}\)[\s.-]?|\b(?:[4-9]\d{3}|[2-9]\d{2})[\s.-])\d{3,4}(?:[\s.-]\d{3,4})?\b/g, m => {
+      if (/^\d{4}-\d{2}-\d{2}$/.test(m.trim()) || m.includes('REDACTED')) return m;
+      return tok('phones', 'PHONE');
+    });
+  }
+  const total = Object.values(counts).reduce((a, b) => a + b, 0);
+  return { text: s, counts, total };
+}
+
 /* ---------- 1. Standard Text Primitives ---------- */
 const TEXT_BLOCKS = {
   'trim':{name:'Trim lines',fn:t=>t.split('\n').map(l=>l.trim()).join('\n')},
@@ -1000,6 +1058,7 @@ const TEXT_BLOCKS = {
   'title':{name:'Title Case',fn:t=>t.toLowerCase().replace(/\b\w/g,c=>c.toUpperCase())},
   'slug-lines':{name:'Slugify each line',fn:t=>t.split('\n').map(l=>l.normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff]+/g,'-').replace(/^-+|-+$/g,'')).join('\n')},
   'strip-invisible':{name:'Strip invisible/zero-width chars',fn:t=>stripInvisibleChars(t)},
+  'redact-pii':{name:'Redact secrets & PII',param:{label:'label or mask',def:'label'},fn:(t,p)=>redactPii(t,{mode:String(p||'label').trim()==='mask'?'mask':'label'}).text},
   'base64-enc':{name:'Base64 encode',fn:t=>b64enc(t)},
   'base64-dec':{name:'Base64 decode',fn:t=>b64dec(t)},
   'gzip-b64':{name:'Gzip → Base64',async:true,fn:t=>gzipToBase64(t)},
@@ -1469,7 +1528,7 @@ footer{margin-top:18px;font-size:12.5px;color:var(--muted)}footer a{color:var(--
 }
 
 const wand = {
-  version: '0.4.0',
+  version: '0.5.0',
   io: { types: IO_TYPES, create: createEnvelope, coerce },
   blocks: { text: TEXT_BLOCKS, image: IMG_BLOCKS },
   pipeline: { run: runPipeline, runText, runImage },
@@ -1483,7 +1542,7 @@ const wand = {
   codegen: { fromJson: generateTypesFromJson },
   sql: { format: formatSql, minify: minifySql },
   x509: { parsePem: parseX509Pem },
-  text: { inspectInvisible: inspectInvisibleChars, stripInvisible: stripInvisibleChars },
+  text: { inspectInvisible: inspectInvisibleChars, stripInvisible: stripInvisibleChars, redactPii },
   export: { toStandaloneHtml },
   util: { b64enc, b64dec, toBase64Url, fromBase64Url },
   sandbox: {

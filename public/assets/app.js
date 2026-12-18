@@ -47,6 +47,28 @@ async function exportStandaloneMicroApp(manifest){
 function buildEmbedSnippet(hashParam){
   return `<iframe src="${location.origin}/embed/${hashParam}" width="100%" height="460" style="border:1px solid #e3dff0;border-radius:14px" loading="lazy" title="WandTools Micro-App"></iframe>`;
 }
+const __extScriptPromises=new Map();
+function loadExternalScript(urls,checkFn){
+  if(checkFn&&checkFn())return Promise.resolve(checkFn());
+  const key=urls[0];
+  if(__extScriptPromises.has(key))return __extScriptPromises.get(key);
+  const p=(async()=>{
+    for(const src of urls){
+      try{
+        await new Promise((res,rej)=>{
+          const s=document.createElement('script');
+          s.src=src;s.onload=res;s.onerror=rej;
+          document.head.append(s);
+        });
+        if(!checkFn||checkFn())return checkFn?checkFn():true;
+      }catch{}
+    }
+    __extScriptPromises.delete(key);
+    throw new Error('Failed to load local engine from CDN — check internet connection for first-time initialization.');
+  })();
+  __extScriptPromises.set(key,p);
+  return p;
+}
 
 /* ---------- command palette ---------- */
 (function(){
@@ -1703,6 +1725,609 @@ IMPL['image-format-converter']=()=>{
   fileIn.addEventListener('change',()=>add([...fileIn.files]));
 };
 
+/* ---------- v0.5.0: Secret & PII Redactor ---------- */
+IMPL['pii-redactor']=()=>{
+  const SAMPLE=`2026-12-18T14:05:12Z INFO auth login user=alice@acme.dev ip=10.24.8.19
+2026-12-18T14:05:13Z WARN openai_key=sk-proj-abc123def456ghi789jkl012 aws=AKIAIOSFODNN7EXAMPLE
+2026-12-18T14:05:14Z DEBUG Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1MSJ9.abc123xyz789
+2026-12-18T14:05:15Z INFO contact phone=+852 9123 4567 hkid=A123456(3) password=superSecret99`;
+  box.innerHTML=`
+  <label class="lbl" for="piiIn">Paste logs, stack traces, or prompts (sanitized locally)</label>
+  <textarea id="piiIn" spellcheck="false"></textarea>
+  <div class="row" style="margin-top:12px;align-items:center">
+    <div class="checks" style="flex:3;margin:0">
+      <label><input type="checkbox" data-pcat="keys" checked> API Keys / JWT / Secrets</label>
+      <label><input type="checkbox" data-pcat="emails" checked> Emails</label>
+      <label><input type="checkbox" data-pcat="phones" checked> Phones</label>
+      <label><input type="checkbox" data-pcat="ids" checked> HKID / SSN / CN ID</label>
+      <label><input type="checkbox" data-pcat="cards" checked> Credit Cards (Luhn)</label>
+      <label><input type="checkbox" data-pcat="ips" checked> IPv4</label>
+    </div>
+    <div class="narrow"><label class="lbl">Replacement</label><select id="piiMode"><option value="label">[REDACTED_TYPE]</option><option value="mask">••••••••</option></select></div>
+  </div>
+  <div class="stats" id="piiStats"></div>
+  <label class="lbl">Sanitized Output</label>
+  <div class="out" id="piiOut"></div>
+  <div class="btns">
+    <button type="button" class="btn primary" id="piiCopy">Copy sanitized</button>
+    <button type="button" class="btn" id="piiDl">⬇ Download .txt</button>
+    <a class="btn" id="piiPipeLink" href="/tools/pipeline-builder/">🧱 Open in Pipeline Builder →</a>
+  </div>`;
+  const run=async()=>{
+    const opts={mode:$('#piiMode').value};
+    $$('[data-pcat]').forEach(c=>{opts[c.dataset.pcat]=c.checked;});
+    const res=window.wand.text.redactPii($('#piiIn').value,opts);
+    $('#piiOut').textContent=res.text;
+    $('#piiStats').innerHTML=`
+      <div class="stat"><b>${res.total}</b><span>Total Redacted</span></div>
+      <div class="stat"><b>${res.counts.keys}</b><span>Keys / Tokens</span></div>
+      <div class="stat"><b>${res.counts.emails}</b><span>Emails</span></div>
+      <div class="stat"><b>${res.counts.phones}</b><span>Phones</span></div>
+      <div class="stat"><b>${res.counts.ids+res.counts.cards}</b><span>IDs / Cards</span></div>
+      <div class="stat"><b>${res.counts.ips}</b><span>IPv4s</span></div>`;
+    try{
+      const enc=await window.wand.manifest.encodeLink({mode:'text',chain:[{id:'redact-pii',param:opts.mode}]});
+      $('#piiPipeLink').href='/tools/pipeline-builder/#r='+enc;
+    }catch{}
+  };
+  $('#piiIn').value=SAMPLE;
+  $('#piiIn').addEventListener('input',run);
+  $('#piiMode').addEventListener('change',run);
+  $$('[data-pcat]').forEach(c=>c.addEventListener('change',run));
+  $('#piiCopy').addEventListener('click',()=>copyText($('#piiOut').textContent));
+  $('#piiDl').addEventListener('click',()=>download('sanitized-log.txt',$('#piiOut').textContent));
+  run();
+};
+
+/* ---------- v0.5.0: Image Resizer & Cropper ---------- */
+IMPL['image-resizer-cropper']=()=>{
+  const PRESETS=[
+    ['Free','free',null,null],
+    ['1:1 Square',1,null,null],
+    ['16:9',16/9,null,null],
+    ['4:5',4/5,null,null],
+    ['3:2',3/2,null,null],
+    ['OG 1200×630',1200/630,1200,630],
+    ['Avatar 512×512',1,512,512],
+  ];
+  box.innerHTML=`
+  <div class="drop" id="rcDrop">Drop an image, or click to choose<br><small>Interactive visual crop &amp; exact pixel resize — 100% local on Canvas</small></div>
+  <input type="file" id="rcFile" accept="image/*" hidden>
+  <div id="rcStage" hidden>
+    <label class="lbl" style="margin-top:14px">Aspect Ratio &amp; Size Presets</label>
+    <div class="btns" id="rcPresets">${PRESETS.map(([lbl],i)=>`<button type="button" class="btn btn-sm ${i===0?'primary':''}" data-rcp="${i}">${lbl}</button>`).join('')}</div>
+    <div style="text-align:center;margin:10px 0">
+      <div class="crop-stage"><canvas id="rcCanvas"></canvas></div>
+    </div>
+    <div class="row">
+      <div class="narrow"><label class="lbl">Crop X</label><input type="number" id="rcX" min="0"></div>
+      <div class="narrow"><label class="lbl">Crop Y</label><input type="number" id="rcY" min="0"></div>
+      <div class="narrow"><label class="lbl">Crop W</label><input type="number" id="rcW" min="1"></div>
+      <div class="narrow"><label class="lbl">Crop H</label><input type="number" id="rcH" min="1"></div>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <div class="narrow"><label class="lbl">Output W (px)</label><input type="number" id="rcOutW" min="1"></div>
+      <div class="narrow"><label class="lbl">Output H (px)</label><input type="number" id="rcOutH" min="1"></div>
+      <div class="narrow"><label class="lbl">Format</label><select id="rcFmt"><option value="image/png">PNG</option><option value="image/jpeg">JPEG</option><option value="image/webp">WebP</option></select></div>
+      <div><label class="lbl">Quality: <span id="rcQVal">92</span>%</label><input type="range" id="rcQ" min="10" max="100" value="92"></div>
+    </div>
+    <div class="checks"><label><input type="checkbox" id="rcLock" checked> Lock output aspect ratio</label></div>
+    <p style="color:var(--muted)" id="rcInfo"></p>
+    <div class="btns">
+      <button type="button" class="btn primary" id="rcDl">⬇ Download Cropped Image</button>
+    </div>
+  </div>`;
+
+  let bmp=null,fileName='image',scale=1,ratio='free';
+  const crop={x:0,y:0,w:100,h:100};
+  let drag=null;
+
+  const clampCrop=()=>{
+    crop.w=Math.max(8,Math.min(bmp.width,Math.round(crop.w)));
+    crop.h=Math.max(8,Math.min(bmp.height,Math.round(crop.h)));
+    crop.x=Math.max(0,Math.min(bmp.width-crop.w,Math.round(crop.x)));
+    crop.y=Math.max(0,Math.min(bmp.height-crop.h,Math.round(crop.y)));
+  };
+  const syncNums=(syncOut=true)=>{
+    $('#rcX').value=crop.x;$('#rcY').value=crop.y;$('#rcW').value=crop.w;$('#rcH').value=crop.h;
+    if(syncOut){$('#rcOutW').value=crop.w;$('#rcOutH').value=crop.h;}
+    $('#rcInfo').textContent=`Source: ${bmp.width}×${bmp.height}px · Crop: ${crop.w}×${crop.h}px → Output: ${$('#rcOutW').value}×${$('#rcOutH').value}px`;
+  };
+  const draw=()=>{
+    if(!bmp)return;
+    const cv=$('#rcCanvas'),ctx=cv.getContext('2d');
+    const dispW=cv.width,dispH=cv.height;
+    ctx.clearRect(0,0,dispW,dispH);
+    ctx.drawImage(bmp,0,0,dispW,dispH);
+    const rx=crop.x*scale,ry=crop.y*scale,rw=crop.w*scale,rh=crop.h*scale;
+    ctx.fillStyle='rgba(10,8,20,0.58)';
+    ctx.fillRect(0,0,dispW,ry);
+    ctx.fillRect(0,ry+rh,dispW,dispH-(ry+rh));
+    ctx.fillRect(0,ry,rx,rh);
+    ctx.fillRect(rx+rw,ry,dispW-(rx+rw),rh);
+    ctx.strokeStyle='#f5c542';ctx.lineWidth=2;ctx.strokeRect(rx,ry,rw,rh);
+    // Corner resize handle
+    ctx.fillStyle='#f5c542';
+    ctx.fillRect(rx+rw-12,ry+rh-12,14,14);
+    ctx.strokeStyle='#14101f';ctx.lineWidth=1.5;ctx.strokeRect(rx+rw-12,ry+rh-12,14,14);
+  };
+  const applyRatio=r=>{
+    ratio=r;
+    if(!bmp||r==='free')return;
+    let w=crop.w,h=Math.round(w/r);
+    if(crop.y+h>bmp.height){h=bmp.height-crop.y;w=Math.round(h*r);}
+    if(crop.x+w>bmp.width){w=bmp.width-crop.x;h=Math.round(w/r);}
+    crop.w=Math.max(16,w);crop.h=Math.max(16,h);
+    clampCrop();syncNums(true);draw();
+  };
+  const loadFile=async f=>{
+    if(!f)return;
+    fileName=f.name.replace(/\.\w+$/,'');
+    bmp=await createImageBitmap(f);
+    const maxDisp=Math.min(760,box.clientWidth-48||700);
+    scale=Math.min(1,maxDisp/bmp.width,460/bmp.height);
+    const cv=$('#rcCanvas');
+    cv.width=Math.max(60,Math.round(bmp.width*scale));
+    cv.height=Math.max(60,Math.round(bmp.height*scale));
+    crop.x=0;crop.y=0;crop.w=bmp.width;crop.h=bmp.height;
+    $('#rcStage').hidden=false;
+    if(ratio!=='free')applyRatio(ratio);
+    else{clampCrop();syncNums(true);draw();}
+  };
+
+  const drop=$('#rcDrop'),fileIn=$('#rcFile');
+  drop.addEventListener('click',()=>fileIn.click());
+  drop.addEventListener('dragover',e=>{e.preventDefault();drop.classList.add('over');});
+  drop.addEventListener('dragleave',()=>drop.classList.remove('over'));
+  drop.addEventListener('drop',e=>{e.preventDefault();drop.classList.remove('over');loadFile(e.dataTransfer.files[0]);});
+  fileIn.addEventListener('change',()=>loadFile(fileIn.files[0]));
+
+  const ptOf=e=>{
+    const r=$('#rcCanvas').getBoundingClientRect();
+    return{x:(e.clientX-r.left)*( $('#rcCanvas').width/r.width )/scale, y:(e.clientY-r.top)*( $('#rcCanvas').height/r.height )/scale};
+  };
+  $('#rcCanvas').addEventListener('pointerdown',e=>{
+    if(!bmp)return;
+    $('#rcCanvas').setPointerCapture(e.pointerId);
+    const p=ptOf(e),tol=20/scale;
+    const onCorner=Math.abs(p.x-(crop.x+crop.w))<=tol&&Math.abs(p.y-(crop.y+crop.h))<=tol;
+    const inside=p.x>=crop.x&&p.x<=crop.x+crop.w&&p.y>=crop.y&&p.y<=crop.y+crop.h;
+    if(onCorner)drag={mode:'resize',sx:p.x,sy:p.y,orig:{...crop}};
+    else if(inside)drag={mode:'move',sx:p.x,sy:p.y,orig:{...crop}};
+    else drag={mode:'new',sx:Math.max(0,Math.min(bmp.width,p.x)),sy:Math.max(0,Math.min(bmp.height,p.y))};
+  });
+  $('#rcCanvas').addEventListener('pointermove',e=>{
+    if(!drag||!bmp)return;
+    const p=ptOf(e);
+    if(drag.mode==='move'){
+      crop.x=Math.max(0,Math.min(bmp.width-crop.w,drag.orig.x+(p.x-drag.sx)));
+      crop.y=Math.max(0,Math.min(bmp.height-crop.h,drag.orig.y+(p.y-drag.sy)));
+    }else if(drag.mode==='resize'){
+      let nw=Math.max(16,drag.orig.w+(p.x-drag.sx));
+      let nh=ratio==='free'?Math.max(16,drag.orig.h+(p.y-drag.sy)):Math.max(16,nw/ratio);
+      if(crop.x+nw>bmp.width){nw=bmp.width-crop.x;if(ratio!=='free')nh=nw/ratio;}
+      if(crop.y+nh>bmp.height){nh=bmp.height-crop.y;if(ratio!=='free')nw=nh*ratio;}
+      crop.w=nw;crop.h=nh;
+    }else{
+      const cx=Math.max(0,Math.min(bmp.width,p.x)),cy=Math.max(0,Math.min(bmp.height,p.y));
+      let nw=Math.max(16,Math.abs(cx-drag.sx)),nh=ratio==='free'?Math.max(16,Math.abs(cy-drag.sy)):nw/ratio;
+      crop.x=cx>=drag.sx?drag.sx:Math.max(0,drag.sx-nw);
+      crop.y=cy>=drag.sy?drag.sy:Math.max(0,drag.sy-nh);
+      crop.w=nw;crop.h=nh;
+    }
+    clampCrop();syncNums(true);draw();
+  });
+  $('#rcCanvas').addEventListener('pointerup',()=>{drag=null;});
+
+  $$('#rcPresets [data-rcp]').forEach(b=>b.addEventListener('click',()=>{
+    $$('#rcPresets [data-rcp]').forEach(x=>x.classList.remove('primary'));b.classList.add('primary');
+    const [,r,tw,th]=PRESETS[+b.dataset.rcp];
+    applyRatio(r);
+    if(tw&&th){$('#rcOutW').value=tw;$('#rcOutH').value=th;syncNums(false);}
+  }));
+  ['rcX','rcY','rcW','rcH'].forEach(id=>$('#'+id).addEventListener('input',()=>{
+    if(!bmp)return;
+    crop.x=+$('#rcX').value||0;crop.y=+$('#rcY').value||0;crop.w=+$('#rcW').value||16;crop.h=+$('#rcH').value||16;
+    clampCrop();syncNums(true);draw();
+  }));
+  $('#rcOutW').addEventListener('input',()=>{
+    if($('#rcLock').checked&&crop.w){$('#rcOutH').value=Math.max(1,Math.round((+$('#rcOutW').value||1)*(crop.h/crop.w)));}
+    syncNums(false);
+  });
+  $('#rcOutH').addEventListener('input',()=>{
+    if($('#rcLock').checked&&crop.h){$('#rcOutW').value=Math.max(1,Math.round((+$('#rcOutH').value||1)*(crop.w/crop.h)));}
+    syncNums(false);
+  });
+  $('#rcQ').addEventListener('input',e=>{$('#rcQVal').textContent=e.target.value;});
+  $('#rcDl').addEventListener('click',()=>{
+    if(!bmp)return;
+    const ow=Math.max(1,+$('#rcOutW').value||crop.w),oh=Math.max(1,+$('#rcOutH').value||crop.h);
+    const fmt=$('#rcFmt').value,ext=fmt.split('/')[1].replace('jpeg','jpg');
+    const off=document.createElement('canvas');off.width=ow;off.height=oh;
+    const ctx=off.getContext('2d');
+    if(fmt==='image/jpeg'){ctx.fillStyle='#fff';ctx.fillRect(0,0,ow,oh);}
+    ctx.drawImage(bmp,crop.x,crop.y,crop.w,crop.h,0,0,ow,oh);
+    off.toBlob(b=>download(`${fileName}-${ow}x${oh}.${ext}`,b),fmt,+$('#rcQ').value/100);
+  });
+};
+
+/* ---------- v0.5.0: PDF Merge & Split (lazy-loaded pdf-lib MIT) ---------- */
+IMPL['pdf-merge-split']=()=>{
+  const PDF_CDNS=['https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js','https://unpkg.com/pdf-lib@1.17.1/dist/pdf-lib.min.js'];
+  const ensurePdfLib=()=>loadExternalScript(PDF_CDNS,()=>window.PDFLib);
+  function parsePageRanges(expr,total){
+    const raw=String(expr||'').trim().toLowerCase();
+    if(!raw||raw==='all')return Array.from({length:total},(_,i)=>i);
+    const out=[];
+    for(const part of raw.split(',').map(s=>s.trim()).filter(Boolean)){
+      const m=part.match(/^(\d+)(?:\s*-\s*(\d+))?$/);
+      if(!m)throw new Error(`Invalid page range "${part}" (use e.g. 1-3, 5)`);
+      const a=Number(m[1]),b=m[2]?Number(m[2]):a;
+      if(a<1||b<1||a>total||b>total)throw new Error(`Page ${Math.max(a,b)} out of range (PDF has ${total} pages)`);
+      if(a<=b)for(let p=a;p<=b;p++)out.push(p-1);
+      else for(let p=a;p>=b;p--)out.push(p-1);
+    }
+    if(!out.length)throw new Error('No pages selected');
+    return out;
+  }
+
+  let mode='merge',pdfs=[];
+  box.innerHTML=`
+  <div class="btns" role="tablist">
+    <button type="button" class="btn primary" id="pdfModeMerge">📎 Merge PDFs</button>
+    <button type="button" class="btn" id="pdfModeSplit">✂ Split / Extract Pages</button>
+    <button type="button" class="btn" id="pdfDemoBtn" style="margin-left:auto">📄 Load 3-page Demo PDF</button>
+  </div>
+  <div style="margin-bottom:12px"><span class="badge badge-safe">🔒 Local pdf-lib (MIT) · Documents never leave your browser</span></div>
+  <div class="drop" id="pdfDrop">Drop PDF file(s) here, or click to choose<br><small>100% client-side merge, reorder, range extract &amp; ZIP split</small></div>
+  <input type="file" id="pdfFile" accept=".pdf,application/pdf" multiple hidden>
+  <div id="pdfList" style="margin:14px 0"></div>
+  <div id="pdfSplitOpts" hidden style="background:var(--field);border:1px solid var(--line);border-radius:12px;padding:14px;margin:12px 0">
+    <div class="row">
+      <div class="narrow"><label class="lbl">Split Mode</label><select id="pdfSplitType"><option value="extract">Extract page range → 1 PDF</option><option value="chunks">Split every N pages → ZIP</option></select></div>
+      <div id="pdfRangeWrap"><label class="lbl">Page range (e.g. 1-2, 3)</label><input type="text" id="pdfRange" value="1-2"></div>
+      <div id="pdfChunkWrap" hidden class="narrow"><label class="lbl">Pages per chunk</label><input type="number" id="pdfChunkSize" min="1" value="1"></div>
+    </div>
+  </div>
+  <div class="btns">
+    <button type="button" class="btn primary" id="pdfRunBtn" disabled>📎 Merge &amp; Download PDF</button>
+    <button type="button" class="btn" id="pdfClearBtn">Clear</button>
+  </div>
+  <p class="err" id="pdfErr"></p>
+  <div class="out" id="pdfStatus">Load one or more PDFs (or click “Load 3-page Demo PDF”) to begin.</div>`;
+
+  const renderList=()=>{
+    $('#pdfRunBtn').disabled=!pdfs.length;
+    $('#pdfRunBtn').textContent=mode==='merge'?'📎 Merge & Download PDF':'✂ Split / Extract & Download';
+    $('#pdfSplitOpts').hidden=mode!=='split'||!pdfs.length;
+    if(!pdfs.length){$('#pdfList').innerHTML='';return;}
+    $('#pdfList').innerHTML=pdfs.map((p,i)=>`
+      <div class="row" style="align-items:center;margin:7px 0;background:var(--field);border:1px solid var(--line);border-radius:12px;padding:9px 12px">
+        <div style="flex:0 0 28px;font-weight:800;color:var(--accent)">${i+1}</div>
+        <div style="flex:2;min-width:150px"><strong>${esc(p.name)}</strong><br><small style="color:var(--muted)">${p.pages} page${p.pages===1?'':'s'} · ${fmtBytes(p.bytes.byteLength)}</small></div>
+        ${mode==='merge'?`<div style="flex:1;min-width:120px"><input type="text" data-prange="${i}" value="${esc(p.range)}" placeholder="all or 1-3" aria-label="Page range"></div>`:''}
+        <div style="flex:0 0 auto;display:flex;gap:5px">
+          ${mode==='merge'?`<button type="button" class="btn btn-sm" data-pup="${i}" ${i===0?'disabled':''}>↑</button><button type="button" class="btn btn-sm" data-pdown="${i}" ${i===pdfs.length-1?'disabled':''}>↓</button>`:''}
+          <button type="button" class="btn btn-sm" data-pdel="${i}">✕</button>
+        </div>
+      </div>`).join('');
+    $$('#pdfList [data-prange]').forEach(inp=>inp.addEventListener('input',()=>{pdfs[+inp.dataset.prange].range=inp.value;}));
+    $$('#pdfList [data-pup]').forEach(b=>b.addEventListener('click',()=>{const i=+b.dataset.pup;[pdfs[i-1],pdfs[i]]=[pdfs[i],pdfs[i-1]];renderList();}));
+    $$('#pdfList [data-pdown]').forEach(b=>b.addEventListener('click',()=>{const i=+b.dataset.pdown;[pdfs[i+1],pdfs[i]]=[pdfs[i],pdfs[i+1]];renderList();}));
+    $$('#pdfList [data-pdel]').forEach(b=>b.addEventListener('click',()=>{pdfs.splice(+b.dataset.pdel,1);renderList();}));
+  };
+
+  const addPdfBuffers=async items=>{
+    $('#pdfErr').textContent='';
+    $('#pdfStatus').textContent='Loading pdf-lib locally…';
+    try{
+      const PDFLib=await ensurePdfLib();
+      for(const item of items){
+        const doc=await PDFLib.PDFDocument.load(item.bytes);
+        if(mode==='split')pdfs=[{name:item.name,bytes:item.bytes,pages:doc.getPageCount(),range:'all'}];
+        else pdfs.push({name:item.name,bytes:item.bytes,pages:doc.getPageCount(),range:'all'});
+      }
+      renderList();
+      $('#pdfStatus').textContent=`Ready: ${pdfs.length} PDF${pdfs.length===1?'':'s'} loaded (${pdfs.reduce((a,b)=>a+b.pages,0)} total pages).`;
+    }catch(e){$('#pdfErr').textContent=e.message;$('#pdfStatus').textContent='';}
+  };
+
+  const loadFiles=async fileList=>{
+    const arr=[...(fileList||[])].filter(f=>f.type==='application/pdf'||/\.pdf$/i.test(f.name));
+    if(!arr.length)return;
+    const loaded=[];
+    for(const f of arr)loaded.push({name:f.name,bytes:new Uint8Array(await f.arrayBuffer())});
+    await addPdfBuffers(loaded);
+  };
+
+  $('#pdfDemoBtn').addEventListener('click',async()=>{
+    $('#pdfErr').textContent='';
+    $('#pdfStatus').textContent='Loading pdf-lib & generating 3-page demo PDF…';
+    try{
+      const PDFLib=await ensurePdfLib();
+      const doc=await PDFLib.PDFDocument.create();
+      for(let p=1;p<=3;p++){
+        const pg=doc.addPage([500,320]);
+        pg.drawText(`WandTools Local Demo PDF — Page ${p} of 3`,{x:42,y:240,size:18});
+        pg.drawText(`Processed 100% client-side with zero uploads.`,{x:42,y:205,size:12});
+      }
+      const bytes=await doc.save();
+      await addPdfBuffers([{name:mode==='merge'&&pdfs.length?`demo-${pdfs.length+1}.pdf`:'wand-demo-3pages.pdf',bytes}]);
+    }catch(e){$('#pdfErr').textContent=e.message;}
+  });
+
+  const setMode=m=>{
+    mode=m;
+    $('#pdfModeMerge').classList.toggle('primary',m==='merge');
+    $('#pdfModeSplit').classList.toggle('primary',m==='split');
+    if(m==='split'&&pdfs.length>1)pdfs=[pdfs[0]];
+    renderList();
+  };
+  $('#pdfModeMerge').addEventListener('click',()=>setMode('merge'));
+  $('#pdfModeSplit').addEventListener('click',()=>setMode('split'));
+  $('#pdfSplitType').addEventListener('change',e=>{
+    const ex=e.target.value==='extract';
+    $('#pdfRangeWrap').hidden=!ex;$('#pdfChunkWrap').hidden=ex;
+  });
+  $('#pdfClearBtn').addEventListener('click',()=>{pdfs=[];$('#pdfErr').textContent='';$('#pdfStatus').textContent='Cleared.';renderList();});
+  $('#pdfRunBtn').addEventListener('click',async()=>{
+    $('#pdfErr').textContent='';
+    try{
+      const PDFLib=await ensurePdfLib();
+      if(mode==='merge'){
+        const out=await PDFLib.PDFDocument.create();
+        for(const item of pdfs){
+          const src=await PDFLib.PDFDocument.load(item.bytes);
+          const idxs=parsePageRanges(item.range,item.pages);
+          const copied=await out.copyPages(src,idxs);
+          copied.forEach(p=>out.addPage(p));
+        }
+        const bytes=await out.save();
+        download('wandtools-merged.pdf',new Blob([bytes],{type:'application/pdf'}));
+        $('#pdfStatus').textContent=`✓ Merged ${out.getPageCount()} pages into wandtools-merged.pdf (${fmtBytes(bytes.byteLength)})`;
+        toast('Merged PDF downloaded ✓');
+      }else{
+        const item=pdfs[0];
+        const src=await PDFLib.PDFDocument.load(item.bytes);
+        if($('#pdfSplitType').value==='extract'){
+          const idxs=parsePageRanges($('#pdfRange').value,item.pages);
+          const out=await PDFLib.PDFDocument.create();
+          const copied=await out.copyPages(src,idxs);
+          copied.forEach(p=>out.addPage(p));
+          const bytes=await out.save();
+          const name=item.name.replace(/\.pdf$/i,'')+'-extracted.pdf';
+          download(name,new Blob([bytes],{type:'application/pdf'}));
+          $('#pdfStatus').textContent=`✓ Extracted ${idxs.length} page${idxs.length===1?'':'s'} into ${name} (${fmtBytes(bytes.byteLength)})`;
+          toast('Extracted PDF downloaded ✓');
+        }else{
+          const n=Math.max(1,+$('#pdfChunkSize').value||1);
+          const entries=[];
+          for(let s=0;s<item.pages;s+=n){
+            const out=await PDFLib.PDFDocument.create();
+            const idxs=[];for(let k=s;k<Math.min(item.pages,s+n);k++)idxs.push(k);
+            const copied=await out.copyPages(src,idxs);
+            copied.forEach(p=>out.addPage(p));
+            const bytes=await out.save();
+            entries.push({name:`${item.name.replace(/\.pdf$/i,'')}-p${s+1}${idxs.length>1?'-'+(s+idxs.length):''}.pdf`,blob:new Blob([bytes],{type:'application/pdf'})});
+          }
+          download('wandtools-split-pdfs.zip',await makeZip(entries));
+          $('#pdfStatus').textContent=`✓ Split into ${entries.length} PDF files → wandtools-split-pdfs.zip`;
+          toast('Split PDFs ZIP downloaded 📦');
+        }
+      }
+    }catch(e){$('#pdfErr').textContent=e.message;}
+  });
+
+  const drop=$('#pdfDrop'),fileIn=$('#pdfFile');
+  drop.addEventListener('click',()=>fileIn.click());
+  drop.addEventListener('dragover',e=>{e.preventDefault();drop.classList.add('over');});
+  drop.addEventListener('dragleave',()=>drop.classList.remove('over'));
+  drop.addEventListener('drop',e=>{e.preventDefault();drop.classList.remove('over');loadFiles(e.dataTransfer.files);});
+  fileIn.addEventListener('change',()=>loadFiles(fileIn.files));
+};
+
+/* ---------- v0.5.0: HEIC to JPG / PNG Batch Converter ---------- */
+IMPL['heic-converter']=()=>{
+  const HEIC_CDNS=['https://cdn.jsdelivr.net/npm/heic-to@1/dist/iife/heic-to.js','https://unpkg.com/heic-to@1/dist/iife/heic-to.js'];
+  box.innerHTML=`
+  <div class="drop" id="hcDrop">Drop iPhone .HEIC / .HEIF photos here (batch supported), or click to choose<br><small>Works on Chrome, Firefox, Edge &amp; Safari — decoded 100% locally in your browser</small></div>
+  <input type="file" id="hcFile" accept=".heic,.heif,image/heic,image/heif,image/*" multiple hidden>
+  <div class="row" style="margin-top:14px">
+    <div class="narrow"><label class="lbl">Output format</label><select id="hcFmt"><option value="image/jpeg">JPEG (.jpg)</option><option value="image/png">PNG (.png)</option><option value="image/webp">WebP (.webp)</option></select></div>
+    <div><label class="lbl">Quality: <span id="hcQVal">90</span>%</label><input type="range" id="hcQ" min="10" max="100" value="90"></div>
+    <div class="narrow"><label class="lbl">Max width px (opt)</label><input type="number" id="hcMw" min="16" placeholder="Original"></div>
+  </div>
+  <div class="btns">
+    <button type="button" class="btn primary" id="hcConvertBtn" disabled>🔄 Convert All</button>
+    <button type="button" class="btn primary" id="hcZipBtn" disabled>📦 Download all (.zip)</button>
+    <button type="button" class="btn" id="hcClearBtn">Clear</button>
+  </div>
+  <p style="color:var(--muted);font-size:13px;margin:6px 0">Decodes natively on Safari, or locally via lazy-loaded <code>heic-to</code> / <code>libheif</code> WASM (<strong>LGPL-3.0</strong>) on Chrome/Firefox/Edge. Photos never leave your device.</p>
+  <p class="err" id="hcErr"></p>
+  <div id="hcList" class="grid" style="margin-top:14px"></div>`;
+
+  let files=[],results=[];
+  const decodeToBlob=async(file,outMime,q,mw)=>{
+    let srcBlob=null,bmp=null;
+    try{
+      bmp=await createImageBitmap(file);
+    }catch{
+      await loadExternalScript(HEIC_CDNS,()=>window.HeicTo||window.heicTo);
+      const fn=typeof window.HeicTo==='function'?window.HeicTo:(window.HeicTo?.heicTo||window.heicTo);
+      if(typeof fn!=='function')throw new Error('HEIC decoder failed to initialize');
+      const targetType=outMime==='image/webp'?'image/png':outMime;
+      srcBlob=await fn({blob:file,type:targetType,quality:q});
+      if(outMime!=='image/webp'&&!mw)return srcBlob;
+      bmp=await createImageBitmap(srcBlob);
+    }
+    const scale=mw&&bmp.width>mw?mw/bmp.width:1;
+    const c=document.createElement('canvas');
+    c.width=Math.max(1,Math.round(bmp.width*scale));c.height=Math.max(1,Math.round(bmp.height*scale));
+    const ctx=c.getContext('2d');
+    if(outMime==='image/jpeg'){ctx.fillStyle='#fff';ctx.fillRect(0,0,c.width,c.height);}
+    ctx.drawImage(bmp,0,0,c.width,c.height);
+    return await new Promise(res=>c.toBlob(res,outMime,q));
+  };
+
+  const runConvert=async()=>{
+    if(!files.length)return;
+    $('#hcErr').textContent='';$('#hcZipBtn').disabled=true;results=[];
+    const outMime=$('#hcFmt').value,ext=outMime.split('/')[1].replace('jpeg','jpg'),q=+$('#hcQ').value/100,mw=+$('#hcMw').value||0;
+    $('#hcList').innerHTML=files.map((f,i)=>`<div class="card app-card" id="hcCard${i}"><strong>${esc(f.name)}</strong><small>${fmtBytes(f.size)}</small><small id="hcSt${i}" style="color:var(--muted)">Converting locally…</small></div>`).join('');
+    for(let i=0;i<files.length;i++){
+      const f=files[i];
+      try{
+        const blob=await decodeToBlob(f,outMime,q,mw);
+        const name=f.name.replace(/\.(heic|heif|\w+)$/i,'')+'.'+ext;
+        results.push({name,blob});
+        const url=URL.createObjectURL(blob);
+        $(`#hcSt${i}`).innerHTML=`<span class="ok">✓ ${fmtBytes(blob.size)}</span>`;
+        const card=$(`#hcCard${i}`);
+        const img=document.createElement('img');img.src=url;img.alt=name;img.style.cssText='max-width:100%;max-height:140px;object-fit:contain;border-radius:8px;margin-top:6px';
+        const btn=document.createElement('button');btn.type='button';btn.className='btn primary btn-sm';btn.textContent='⬇ Download '+ext.toUpperCase();btn.style.marginTop='8px';
+        btn.addEventListener('click',()=>download(name,blob));
+        card.append(img,btn);
+      }catch(e){$(`#hcSt${i}`).innerHTML=`<span class="err">${esc(e.message)}</span>`;}
+    }
+    $('#hcZipBtn').disabled=!results.length;
+  };
+
+  const add=list=>{
+    const arr=[...(list||[])].filter(f=>/\.(heic|heif|jpe?g|png|webp)$/i.test(f.name)||f.type.startsWith('image/'));
+    if(!arr.length)return;
+    files=[...files,...arr];$('#hcConvertBtn').disabled=false;
+    runConvert();
+  };
+  const drop=$('#hcDrop'),fileIn=$('#hcFile');
+  drop.addEventListener('click',()=>fileIn.click());
+  drop.addEventListener('dragover',e=>{e.preventDefault();drop.classList.add('over');});
+  drop.addEventListener('dragleave',()=>drop.classList.remove('over'));
+  drop.addEventListener('drop',e=>{e.preventDefault();drop.classList.remove('over');add(e.dataTransfer.files);});
+  fileIn.addEventListener('change',()=>add(fileIn.files));
+  $('#hcQ').addEventListener('input',e=>$('#hcQVal').textContent=e.target.value);
+  $('#hcConvertBtn').addEventListener('click',runConvert);
+  $('#hcZipBtn').addEventListener('click',async()=>{if(results.length)download('wandtools-heic-converted.zip',await makeZip(results));});
+  $('#hcClearBtn').addEventListener('click',()=>{files=[];results=[];$('#hcList').innerHTML='';$('#hcConvertBtn').disabled=true;$('#hcZipBtn').disabled=true;});
+};
+
+/* ---------- v0.5.0: Image to Text OCR (lazy-loaded Tesseract.js Apache-2.0) ---------- */
+IMPL['image-ocr']=()=>{
+  const TESS_CDNS=['https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js','https://unpkg.com/tesseract.js@5/dist/tesseract.min.js'];
+  box.innerHTML=`
+  <div class="drop" id="ocrDrop">Drop an image, click to choose, or press <kbd>Ctrl V</kbd> to paste a screenshot<br><small>Runs locally via Tesseract.js — your image never leaves your device</small></div>
+  <input type="file" id="ocrFile" accept="image/*" hidden>
+  <div class="row" style="margin-top:14px">
+    <div><label class="lbl">Language</label><select id="ocrLang">
+      <option value="eng">English (fast)</option>
+      <option value="chi_tra">繁體中文 (Traditional Chinese)</option>
+      <option value="eng+chi_tra" selected>English + 繁體中文</option>
+      <option value="chi_sim">简体中文 (Simplified Chinese)</option>
+      <option value="jpn">日本語 (Japanese)</option>
+    </select></div>
+    <div style="flex:0 0 auto"><button type="button" class="btn" id="ocrSampleBtn">🧪 Load Sample (EN + 繁體中文)</button></div>
+  </div>
+  <div class="checks"><label><input type="checkbox" id="ocrPre" checked> Enhance contrast &amp; upscale small text (recommended for Chinese / screenshots)</label></div>
+  <div id="ocrPreviewWrap" hidden style="margin:10px 0"><img id="ocrPreview" class="preview-img" alt="OCR source"></div>
+  <div class="btns">
+    <button type="button" class="btn primary" id="ocrRunBtn" disabled>🔍 Extract Text (OCR)</button>
+    <button type="button" class="btn" id="ocrCopyBtn">Copy text</button>
+    <button type="button" class="btn" id="ocrDlBtn">⬇ Download .txt</button>
+  </div>
+  <div id="ocrProgWrap" hidden>
+    <div class="prog-track"><div class="prog-fill" id="ocrProgBar"></div></div>
+    <small id="ocrStatus" style="color:var(--muted)">Initializing…</small>
+  </div>
+  <div style="margin:8px 0"><span class="badge" id="ocrConf" hidden></span></div>
+  <p class="err" id="ocrErr"></p>
+  <label class="lbl">Extracted Text</label>
+  <textarea id="ocrOut" placeholder="Recognized text will appear here…" spellcheck="false"></textarea>
+  <p style="color:var(--muted);font-size:13px;margin:8px 0 0">Powered locally by Tesseract.js (Apache-2.0). First run caches the selected language model in IndexedDB; your image never leaves your device.</p>`;
+
+  let srcCanvas=null,previewUrl='';
+  const setSourceCanvas=cv=>{
+    srcCanvas=cv;
+    $('#ocrPreview').src=cv.toDataURL('image/png');
+    $('#ocrPreviewWrap').hidden=false;
+    $('#ocrRunBtn').disabled=false;
+    $('#ocrErr').textContent='';
+  };
+  const loadImageSource=async blobOrFile=>{
+    if(!blobOrFile)return;
+    const bmp=await createImageBitmap(blobOrFile);
+    const cv=document.createElement('canvas');cv.width=bmp.width;cv.height=bmp.height;
+    cv.getContext('2d').drawImage(bmp,0,0);
+    setSourceCanvas(cv);
+  };
+  const prepareOcrCanvas=()=>{
+    if(!$('#ocrPre').checked)return srcCanvas;
+    const scale=srcCanvas.width<1400?Math.min(3,1400/srcCanvas.width):1;
+    const o=document.createElement('canvas');
+    o.width=Math.round(srcCanvas.width*scale);o.height=Math.round(srcCanvas.height*scale);
+    const x=o.getContext('2d');
+    x.fillStyle='#ffffff';x.fillRect(0,0,o.width,o.height);
+    x.filter='grayscale(1) contrast(1.35)';
+    x.drawImage(srcCanvas,0,0,o.width,o.height);
+    return o;
+  };
+
+  $('#ocrSampleBtn').addEventListener('click',()=>{
+    const cv=document.createElement('canvas');cv.width=960;cv.height=320;
+    const x=cv.getContext('2d');
+    x.fillStyle='#ffffff';x.fillRect(0,0,cv.width,cv.height);
+    x.fillStyle='#111111';
+    x.font='700 42px system-ui,-apple-system,"Microsoft JhengHei","PingFang HK",sans-serif';
+    x.fillText('WandTools Local OCR Test',56,115);
+    x.font='600 38px "Microsoft JhengHei","PingFang HK",system-ui,sans-serif';
+    x.fillText('純本地繁體中文辨識測試：資料絕不上傳',56,210);
+    setSourceCanvas(cv);
+  });
+
+  $('#ocrRunBtn').addEventListener('click',async()=>{
+    if(!srcCanvas)return;
+    const btn=$('#ocrRunBtn');btn.disabled=true;$('#ocrErr').textContent='';
+    $('#ocrProgWrap').hidden=false;$('#ocrConf').hidden=true;
+    $('#ocrProgBar').style.width='5%';$('#ocrStatus').textContent='Loading Tesseract.js locally…';
+    let worker=null;
+    try{
+      const Tesseract=await loadExternalScript(TESS_CDNS,()=>window.Tesseract);
+      const lang=$('#ocrLang').value;
+      const inputCanvas=prepareOcrCanvas();
+      worker=await Tesseract.createWorker(lang,1,{
+        logger:m=>{
+          if(m.status)$('#ocrStatus').textContent=m.status+(typeof m.progress==='number'?` (${Math.round(m.progress*100)}%)`:'');
+          if(typeof m.progress==='number')$('#ocrProgBar').style.width=Math.max(8,Math.round(m.progress*100))+'%';
+        }
+      });
+      const {data}=await worker.recognize(inputCanvas);
+      $('#ocrOut').value=(data.text||'').trim();
+      $('#ocrProgBar').style.width='100%';
+      $('#ocrStatus').textContent='✓ OCR complete';
+      $('#ocrConf').hidden=false;
+      $('#ocrConf').className='badge '+(data.confidence>=75?'badge-safe':'badge-warn');
+      $('#ocrConf').textContent=`Confidence: ${Math.round(data.confidence||0)}%`;
+    }catch(e){
+      $('#ocrErr').textContent=e.message;
+    }finally{
+      if(worker)try{await worker.terminate();}catch{}
+      btn.disabled=false;
+    }
+  });
+
+  const drop=$('#ocrDrop'),fileIn=$('#ocrFile');
+  drop.addEventListener('click',()=>fileIn.click());
+  drop.addEventListener('dragover',e=>{e.preventDefault();drop.classList.add('over');});
+  drop.addEventListener('dragleave',()=>drop.classList.remove('over'));
+  drop.addEventListener('drop',e=>{e.preventDefault();drop.classList.remove('over');loadImageSource(e.dataTransfer.files[0]);});
+  fileIn.addEventListener('change',()=>loadImageSource(fileIn.files[0]));
+  document.addEventListener('paste',e=>{
+    if(document.body.dataset.tool!=='image-ocr')return;
+    const item=[...(e.clipboardData?.items||[])].find(it=>it.type.startsWith('image/'));
+    if(item)loadImageSource(item.getAsFile());
+  });
+  $('#ocrCopyBtn').addEventListener('click',()=>copyText($('#ocrOut').value));
+  $('#ocrDlBtn').addEventListener('click',()=>download('ocr-text.txt',$('#ocrOut').value));
+};
+
 
 /* ---------- pipeline builder ---------- */
 IMPL['pipeline-builder']=()=>{
@@ -1718,6 +2343,7 @@ IMPL['pipeline-builder']=()=>{
       ['🔗 Text → QR Card (Cross-Modal)',[{id:'trim'},{id:'text-to-qr',param:'280'},{id:'border',param:'20 | #ffffff'},{id:'round-corners',param:'24'}],[]],
       ['📧 Harvest emails',[{id:'extract-emails'},{id:'lower'},{id:'dedupe'},{id:'sort-az'}],[]],
       ['🔐 YAML → Minified JSON + SHA-256',[{id:'yaml-to-json'},{id:'json-minify'},{id:'sha256'}],[]],
+      ['🛡 Sanitize Logs (Redact PII)',[{id:'redact-pii',param:'label'}],[]],
       ['🔍 JSON → JSONPath Extract',[{id:'jsonpath',param:'$..email'}],[]],
       ['🎛 Sandboxed JS + UI Control',[{id:'custom-js',param:'const lines = (await wand.run("trim", input)).split("\\n").filter(Boolean);\nreturn lines.map(l => (params.prefix || "- ") + (params.upper ? l.toUpperCase() : l)).join("\\n");'}],[{key:'prefix',label:'Line prefix',type:'text',default:'• '},{key:'upper',label:'UPPERCASE lines',type:'toggle',default:true}]],
     ],
@@ -1731,7 +2357,7 @@ IMPL['pipeline-builder']=()=>{
   let mode='text',chain=[],controls=[],ctrlState={},imgFiles=[],imgCanvases=[],awaitingApproval=false,blockCat='All';
   const CAT_OF=id=>{if(id==='custom-js')return'Script';
     if(/^(trim|remove-empty|dedupe|sort-az|sort-za|reverse-lines|upper|lower|title|slug-lines|strip-invisible|reverse-text|find-replace|prefix-suffix|word-count|grep)$/.test(id))return'Text';
-    if(/^(base64|url-|gzip|gunzip|aes|sha256|hmac|rot13|html-escape)/.test(id))return'Encode & Crypto';
+    if(/^(base64|url-|gzip|gunzip|aes|sha256|hmac|rot13|html-escape|redact-pii)/.test(id))return'Encode & Crypto';
     if(/^(json|yaml|sql|jwt)/.test(id))return'Data';if(/^extract-/.test(id))return'Extract';
     if(id==='text-to-qr'||id==='img-info')return'Convert';
     if(/^(resize|crop-square|rotate-90|flip-h|border|round-corners)$/.test(id))return'Transform';
@@ -2460,6 +3086,9 @@ PAGES['community']=()=>{
     {manifestVersion:1,name:'🔑 JWT Payload Inspector',author:'wandtools',description:'Decode a JWT payload into indented JSON locally — token never leaves your tab.',tags:['dev','security','jwt'],inputType:'text',outputType:'json',
      sampleInput:sampleJwt,
      blocks:[{id:'trim'},{id:'jwt-payload'}]},
+    {manifestVersion:1,name:'🛡 Log Secret & PII Scrubber',author:'wandtools',description:'Redact API keys, JWTs, emails, phones, credit cards, and IDs locally before sharing logs.',tags:['security','logs','pii'],inputType:'text',outputType:'text',
+     sampleInput:'INFO user=alice@acme.dev key=sk-proj-abc123def456ghi789 ip=10.0.0.8 phone=+852 9123 4567',
+     blocks:[{id:'redact-pii',param:'label'}]},
     {manifestVersion:1,name:'🔍 API JSONPath Extractor',author:'wandtools',description:'Pull nested fields (e.g. $..email) out of any JSON response locally.',tags:['dev','json','jsonpath'],inputType:'text',outputType:'text',
      sampleInput:'{"team":[{"name":"Ada","email":"ada@acme.dev"},{"name":"Linus","email":"linus@acme.dev"}]}',
      blocks:[{id:'jsonpath',param:'$..email'}]},

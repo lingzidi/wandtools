@@ -116,6 +116,7 @@ export interface WandSDK {
   text: {
     inspectInvisible(str: string): Array<{ index: number; codepoint: string; name: string }>;
     stripInvisible(str: string): string;
+    redactPii(str: string, opts?: Record<string, unknown>): { text: string; counts: Record<string, number>; total: number };
   };
   export: {
     toStandaloneHtml(manifest: WandManifest, sdkSource: string): string;

@@ -9,7 +9,7 @@
 [![SDK License: MIT](https://img.shields.io/badge/SDK-MIT-4ade80.svg)](./LICENSE-sdk)
 [![Platform License: AGPL-3.0](https://img.shields.io/badge/Platform-AGPL--3.0-a78bfa.svg)](./LICENSE)
 
-**A local-first, programmable browser workbench — 51 zero-upload primitives (including local PNG-8 TinyPNG quantization, AES-GCM, Gzip, JSON→TS/Zod, X.509 SSL, SQL, Code Screenshots & offline QR), cross-modal pipelines, standalone offline HTML export, interactive Trials, and a zero-dependency MIT SDK.**
+**A local-first, programmable browser workbench — 57 zero-upload primitives (including PDF Merge & Split, Batch HEIC Converter, Secret & PII Redactor, Image Cropper & OCR, local PNG-8 TinyPNG quantization, AES-GCM, Gzip, JSON→TS/Zod, X.509 SSL, SQL, Code Screenshots & offline QR), cross-modal pipelines, standalone offline HTML export, interactive Trials, and a zero-dependency MIT SDK.**
 
 No sign-up. No server receiving your JWTs, configs, logs, or photos. Everything computes in your browser.
 
@@ -34,7 +34,7 @@ No sign-up. No server receiving your JWTs, configs, logs, or photos. Everything 
 
 ![Workbench, Trials, Community and SDK — three isolated spaces, one local engine](docs/images/spaces.svg)
 
-- **Workbench** (`/`) — Calm, zero-distraction access to 48 global developer, text, security, design, and image primitives (including Local TinyPNG PNG-8 quantization with Before/After slider & Target KB mode, JSON → TS/Zod/Schema, Gzip & AES-256-GCM, X.509 SSL Decoder, SQL Formatter, Code Screenshot Studio, WCAG Contrast & Tailwind Matcher, Invisible Char Inspector, offline QR Code, YAML ⇄ JSON, HMAC-SHA256 Webhook Verifier, and lossless JPEG EXIF Stripper) + the **Cross-Modal Pipeline Builder** with declarative UI control designer, Watermark primitive, batch multi-image ZIP export, and standalone offline HTML export. (Regional Hong Kong utilities live cleanly under `/collections/hk/`.)
+- **Workbench** (`/`) — Calm, zero-distraction access to 54 global developer, PDF, text, security, design, and image primitives (including PDF Merge & Split, Batch HEIC → JPG/PNG Converter, Secret & PII Redactor, Interactive Image Resizer & Cropper, Image-to-Text OCR with Traditional Chinese support, Local TinyPNG PNG-8 quantization with Before/After slider & Target KB mode, JSON → TS/Zod/Schema, Gzip & AES-256-GCM, X.509 SSL Decoder, SQL Formatter, Code Screenshot Studio, WCAG Contrast & Tailwind Matcher, Invisible Char Inspector, offline QR Code, YAML ⇄ JSON, HMAC-SHA256 Webhook Verifier, and lossless JPEG EXIF Stripper) + the **Cross-Modal Pipeline Builder** with declarative UI control designer, Watermark primitive, batch multi-image ZIP export, and standalone offline HTML export. (Regional Hong Kong utilities live cleanly under `/collections/hk/`.)
 - **Trials** (`/trials/`) — Daily Trial + state-one → state-two block and JS code-golf puzzles, plus a **Custom Puzzle Creator** (`#puzzle=...`) with shareable score cards.
 - **Community** (`/community/`) — Portable micro-apps packaged as typed manifests, plus a **zero-upload AI Micro-App Builder** (copy a ready-to-paste prompt for ChatGPT/Claude/Gemini or use optional browser-only BYOK). Run inline with host-rendered declarative UI controls, export any tool as a single offline `.html` file, embed anywhere via chrome-free `/embed/#tool=...` `<iframe>` widgets, inspect source & trust badges, fork into Workbench, or share via stateless compressed URL.
 - **SDK** (`/sdk/`) — Live docs, interactive sandbox security probe, and npm-ready package (`packages/wand-sdk/`).
@@ -120,6 +120,6 @@ npm run dev     # builds and serves dist/ locally
 
 ## Open-Core Licensing
 
-- **`public/assets/wand-sdk.js` & `packages/wand-sdk/` — MIT License** (see `LICENSE-sdk`). Audit it, embed it in commercial products, fork it, and contribute new primitives freely.
-- **Platform (`scripts/build.mjs`, `public/assets/app.js`, Workbench/Trials/Community site) — AGPL-3.0-or-later** (see `LICENSE`). Anyone can inspect, modify, and self-host the full platform, while preventing wholesale closed-source SaaS clones.
+- **`public/assets/wand-sdk.js` & `packages/wand-sdk/` — MIT License** (see `LICENSE-sdk`). Audit it, embed it in commercial products, fork it, and contribute new primitives freely. Remains 100% zero-dependency pure MIT.
+- **Platform (`scripts/build.mjs`, `public/assets/app.js`, Workbench/Trials/Community site) — AGPL-3.0-or-later** (see `LICENSE`). Anyone can inspect, modify, and self-host the full platform, while preventing wholesale closed-source SaaS clones. Optional lazy-loaded platform engines in `app.js`: `pdf-lib` (MIT), `Tesseract.js` (Apache-2.0), and `heic-to` / `libheif` WASM (LGPL-3.0, loaded dynamically on non-Safari browsers for HEIC decoding).
 - **Security disclosures:** See `SECURITY.md`.
