@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dist = path.join(root, 'dist');
 const SITE = 'https://wandtools.com';
+const GITHUB_URL = 'https://github.com/lingzidi/wandtools';
 const TODAY = new Date().toISOString().slice(0, 10);
 const assetHash = async f => createHash('sha256').update(await readFile(path.join(root, 'public', 'assets', f))).digest('hex').slice(0, 8);
 const H = { css: await assetHash('style.css'), sdk: await assetHash('wand-sdk.js'), app: await assetHash('app.js') };
@@ -97,7 +98,11 @@ ${noindex ? '<meta name="robots" content="noindex,follow">' : ''}
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:image" content="${SITE}/assets/og-card.png">
 <meta name="theme-color" content="#14101f">
+<link rel="icon" href="/favicon.ico" sizes="48x48">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="icon" type="image/png" sizes="48x48" href="/favicon-48x48.png">
+<link rel="icon" type="image/png" sizes="96x96" href="/favicon-96x96.png">
+<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
 <link rel="manifest" href="/manifest.webmanifest">
 <script>try{var t=localStorage.getItem('wand-theme');if(t==='light'||t==='dark')document.documentElement.dataset.theme=t}catch(e){}</script>
 <link rel="stylesheet" href="/assets/style.css?v=${H.css}">
@@ -117,6 +122,7 @@ function header(active='') {
 <nav class="topnav" aria-label="Main">
 ${nav.map(([id, href, label]) => `<a href="${href}"${active === id ? ' class="on" aria-current="page"' : ''}>${label}</a>`).join('\n')}
 <span class="badge badge-safe" id="offlineBadge" title="Runs locally in your browser">● Local</span>
+<a class="kbd-btn icon-btn" href="${GITHUB_URL}" target="_blank" rel="noopener noreferrer" aria-label="WandTools on GitHub" title="GitHub"><svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg></a>
 <button class="kbd-btn theme-btn" id="themeBtn" type="button" aria-label="Toggle theme">◐</button>
 <button class="kbd-btn" id="paletteBtn" type="button" aria-label="Search tools">⌕ <kbd>Ctrl K</kbd></button>
 </nav>
@@ -127,7 +133,7 @@ ${nav.map(([id, href, label]) => `<a href="${href}"${active === id ? ' class="on
 const FOOTER = `<footer class="footer">
 <div class="footer-in">
 <p><strong>wandtools.com</strong> — local-first, programmable browser workbench &amp; MIT SDK. Your input never leaves your device.</p>
-<nav><a href="/#tools">Workbench</a> · <a href="/trials/">Trials</a> · <a href="/community/">Community</a> · <a href="/sdk/">SDK (MIT)</a> · <a href="/collections/hk/">Hong Kong Utilities</a> · <a href="/about/">About</a> · <a href="/privacy/">Privacy</a></nav>
+<nav><a href="/#tools">Workbench</a> · <a href="/trials/">Trials</a> · <a href="/community/">Community</a> · <a href="/sdk/">SDK (MIT)</a> · <a href="/collections/hk/">Hong Kong Utilities</a> · <a href="/about/">About</a> · <a href="/privacy/">Privacy</a> · <a href="${GITHUB_URL}" target="_blank" rel="noopener noreferrer">GitHub</a></nav>
 <nav style="font-size:13.5px">Compare: <a href="/alternatives/tinypng/">vs TinyPNG</a> · <a href="/alternatives/cyberchef/">vs CyberChef</a> · <a href="/alternatives/it-tools/">vs IT-Tools</a></nav>
 <p class="footer-small">© ${new Date().getFullYear()} WandTools. Core SDK licensed under MIT; platform under AGPL-3.0. Zero-upload browser computation.</p>
 </div>
@@ -153,7 +159,7 @@ function toolCard(t, {hideRegional=false} = {}) {
 }
 
 function homePage() {
-  const ld = {'@context':'https://schema.org','@type':'WebSite',name:'WandTools',url:SITE+'/',description:'Local-first, programmable browser workbench with composable primitives, sandboxed JS scripting, and an MIT SDK.'};
+  const ld = {'@context':'https://schema.org','@type':'WebSite',name:'WandTools',url:SITE+'/',sameAs:[GITHUB_URL],description:'Local-first, programmable browser workbench with composable primitives, sandboxed JS scripting, and an MIT SDK.'};
   return head({title:'WandTools — Local-First, Programmable Browser Workbench',desc:`${GLOBAL_TOOLS.length}+ zero-upload developer, text, and image primitives you can chain into pipelines or script in a null-origin sandbox. MIT-licensed SDK, no sign-up.`,url:SITE+'/',ld}) + `<body>
 ${header('workbench')}
 <main>
@@ -165,6 +171,7 @@ ${header('workbench')}
   <a class="btn primary" href="/tools/pipeline-builder/">🧱 Open Pipeline Builder</a>
   <a class="btn" href="/trials/">🏟 Try a 60s Trial</a>
   <a class="btn" href="/sdk/">📦 wand-sdk (MIT)</a>
+  <a class="btn" href="${GITHUB_URL}" target="_blank" rel="noopener noreferrer">★ GitHub</a>
 </div>
 </section>
 
@@ -332,7 +339,7 @@ await writeFile(path.join(dist,'about','index.html'),simplePage('about','About W
 </ul>
 <h2>Open-Core Licensing</h2>
 <p>The core SDK (<code>public/assets/wand-sdk.js</code> — primitives, typed I/O pipeline, manifest validator, and zero-trust sandbox) is <strong>MIT-licensed</strong>. The WandTools platform (Workbench site, Trials, Community) is licensed under <strong>AGPL-3.0</strong> so anyone can audit or self-host it while preventing wholesale closed-source clones.</p>
-<p>Looking for regional tools? See our <a href="/collections/hk/">Hong Kong Utilities collection</a>. Contact: <a href="mailto:admin@wandtools.com">admin@wandtools.com</a>.</p>`));
+<p>Source code: <a href="${GITHUB_URL}" target="_blank" rel="noopener noreferrer">github.com/lingzidi/wandtools</a>. Looking for regional tools? See our <a href="/collections/hk/">Hong Kong Utilities collection</a>. Contact: <a href="mailto:admin@wandtools.com">admin@wandtools.com</a>.</p>`));
 
 await mkdir(path.join(dist,'privacy'),{recursive:true});
 await writeFile(path.join(dist,'privacy','index.html'),simplePage('privacy','Privacy & Security Model',`
@@ -424,6 +431,9 @@ ${FOOTER}`);
 for (const f of await readdir(path.join(root,'public','assets'))) {
   await copyFile(path.join(root,'public','assets',f), path.join(dist,'assets',f));
 }
+for (const f of await readdir(path.join(root,'public','icons'))) {
+  await copyFile(path.join(root,'public','icons',f), path.join(dist,f));
+}
 // Sync MIT SDK into packages/wand-sdk for npm publishing
 const pkgDir = path.join(root, 'packages', 'wand-sdk');
 await mkdir(pkgDir, { recursive: true });
@@ -431,8 +441,8 @@ await copyFile(path.join(root, 'public', 'assets', 'wand-sdk.js'), path.join(pkg
 await copyFile(path.join(root, 'LICENSE-sdk'), path.join(pkgDir, 'LICENSE'));
 
 // Generate offline-first PWA Service Worker
-const swCache = `wandtools-v7-${TODAY}`;
-const swUrls = ['/', '/trials/', '/community/', '/sdk/', '/embed/', '/tools/pipeline-builder/', `/assets/style.css?v=${H.css}`, `/assets/wand-sdk.js?v=${H.sdk}`, `/assets/app.js?v=${H.app}`, '/assets/wand-sdk.js', '/favicon.svg', '/manifest.webmanifest'];
+const swCache = `wandtools-v8-${TODAY}`;
+const swUrls = ['/', '/trials/', '/community/', '/sdk/', '/embed/', '/tools/pipeline-builder/', `/assets/style.css?v=${H.css}`, `/assets/wand-sdk.js?v=${H.sdk}`, `/assets/app.js?v=${H.app}`, '/assets/wand-sdk.js', '/favicon.ico', '/favicon.svg', '/manifest.webmanifest'];
 await writeFile(path.join(dist, 'sw.js'), `const CACHE = ${JSON.stringify(swCache)};
 const CORE = ${JSON.stringify(swUrls)};
 self.addEventListener('install', e => {
@@ -455,7 +465,7 @@ self.addEventListener('fetch', e => {
 `);
 
 await writeFile(path.join(dist,'favicon.svg'),`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" rx="22" fill="#14101f"/><path d="M28 76 L66 34" stroke="#f5c542" stroke-width="9" stroke-linecap="round"/><path d="M74 14 l3.5 9 9 3.5 -9 3.5 -3.5 9 -3.5 -9 -9 -3.5 9 -3.5z" fill="#a78bfa"/><circle cx="50" cy="52" r="4" fill="#fff"/></svg>`);
-await writeFile(path.join(dist,'manifest.webmanifest'),JSON.stringify({name:'WandTools',short_name:'WandTools',start_url:'/',display:'standalone',background_color:'#14101f',theme_color:'#14101f',icons:[{src:'/favicon.svg',sizes:'any',type:'image/svg+xml'}]},null,2));
+await writeFile(path.join(dist,'manifest.webmanifest'),JSON.stringify({name:'WandTools',short_name:'WandTools',start_url:'/',display:'standalone',background_color:'#14101f',theme_color:'#14101f',icons:[{src:'/favicon.svg',sizes:'any',type:'image/svg+xml'},{src:'/icon-192.png',sizes:'192x192',type:'image/png'},{src:'/icon-512.png',sizes:'512x512',type:'image/png'}]},null,2));
 await writeFile(path.join(dist,'robots.txt'),`User-agent: *\nAllow: /\n\nSitemap: ${SITE}/sitemap.xml\n`);
 await writeFile(path.join(dist,'_headers'),`/*
   X-Content-Type-Options: nosniff

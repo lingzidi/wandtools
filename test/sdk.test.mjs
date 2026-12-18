@@ -216,4 +216,26 @@ for (const slug of ['pdf-merge-split', 'heic-converter', 'pii-redactor', 'image-
   assert.ok(fs.existsSync(path.join(root, 'dist/tools', slug, 'index.html')), `Missing /tools/${slug}/`);
 }
 
+for (const iconFile of ['favicon.ico', 'favicon.svg', 'favicon-48x48.png', 'favicon-96x96.png', 'apple-touch-icon.png', 'icon-192.png', 'icon-512.png']) {
+  assert.ok(fs.existsSync(path.join(root, 'dist', iconFile)), `Missing dist/${iconFile}`);
+}
+const icoBuf = fs.readFileSync(path.join(root, 'dist/favicon.ico'));
+assert.deepEqual([...icoBuf.subarray(0, 4)], [0, 0, 1, 0], 'Invalid ICO header magic bytes');
+assert.equal(icoBuf.readUInt16LE(4), 3, 'Expected 3 icon frames in favicon.ico');
+const png48Buf = fs.readFileSync(path.join(root, 'dist/favicon-48x48.png'));
+assert.deepEqual([...png48Buf.subarray(0, 4)], [0x89, 0x50, 0x4e, 0x47], 'Invalid PNG magic bytes');
+
+const indexHtml = fs.readFileSync(path.join(root, 'dist/index.html'), 'utf8');
+for (const expected of ['/favicon.ico', '/favicon-48x48.png', '/favicon-96x96.png', '/apple-touch-icon.png', 'https://github.com/lingzidi/wandtools']) {
+  assert.ok(indexHtml.includes(expected), `dist/index.html missing ${expected}`);
+}
+const manifest = JSON.parse(fs.readFileSync(path.join(root, 'dist/manifest.webmanifest'), 'utf8'));
+assert.ok(manifest.icons.some(i => i.src === '/icon-192.png' && i.sizes === '192x192'), 'manifest missing /icon-192.png');
+assert.ok(manifest.icons.some(i => i.src === '/icon-512.png' && i.sizes === '512x512'), 'manifest missing /icon-512.png');
+
+const aboutHtml = fs.readFileSync(path.join(root, 'dist/about/index.html'), 'utf8');
+assert.ok(aboutHtml.includes('https://github.com/lingzidi/wandtools'), 'dist/about/index.html missing GitHub link');
+const appJs = fs.readFileSync(path.join(root, 'dist/assets/app.js'), 'utf8');
+assert.ok(appJs.includes('https://github.com/lingzidi/wandtools'), 'dist/assets/app.js missing GitHub link');
+
 console.log('ALL WANDTOOLS SDK & BUILD TESTS PASSED ✓');

@@ -3478,6 +3478,7 @@ PAGES['sdk']=()=>{
 &lt;script src="https://wandtools.com/assets/wand-sdk.js"&gt;&lt;/script&gt;</div>
   <div class="btns">
     <a class="btn primary" href="https://www.npmjs.com/package/wand-sdk" target="_blank" rel="noopener">📦 View wand-sdk on npm</a>
+    <a class="btn" href="https://github.com/lingzidi/wandtools" target="_blank" rel="noopener noreferrer">★ View on GitHub</a>
     <a class="btn" href="/assets/wand-sdk.js" download>⬇ Download wand-sdk.js (v${window.wand.version}, MIT)</a>
   </div>
 
