@@ -204,6 +204,23 @@ mark{background:var(--accent);color:var(--on-accent);border-radius:3px;padding:0
 .crop-stage{position:relative;display:inline-block;max-width:100%;touch-action:none;cursor:crosshair;border-radius:12px;overflow:hidden;border:1px solid var(--line)}
 .prog-track{height:10px;border-radius:999px;background:var(--well);border:1px solid var(--line);overflow:hidden;margin:10px 0}
 .prog-fill{height:100%;background:linear-gradient(90deg,var(--accent),var(--violet));width:0%;transition:width .15s}
+.bar-track{height:9px;border-radius:999px;background:var(--well);border:1px solid var(--line);overflow:hidden;margin:6px 0}
+.bar-fill{height:100%;background:linear-gradient(90deg,var(--accent),var(--violet));width:0%;transition:width .15s}
+.tab-row{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 14px}
+.tok-vis{background:var(--field);border:1.5px solid var(--line);border-radius:11px;padding:12px;font:13.5px/1.8 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;word-break:break-word;max-height:260px;overflow:auto}
+.tok-chip{border-radius:4px;padding:1px 2px;margin-right:1px}
+.tok-chip.t0{background:rgba(167,139,250,.24)}
+.tok-chip.t1{background:rgba(74,222,128,.22)}
+.tok-chip.t2{background:rgba(245,197,66,.26)}
+.tok-chip.t3{background:rgba(56,189,248,.22)}
+.tok-chip.t4{background:rgba(251,113,133,.22)}
+.thumb-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:12px;margin-top:12px}
+.thumb-card{background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:10px;display:flex;flex-direction:column;gap:8px}
+.thumb-card img{width:100%;height:auto;border-radius:8px;border:1px solid var(--line);background:#fff}
+.thumb-meta{display:flex;flex-direction:column;gap:2px}
+.thumb-meta small{color:var(--muted);font-size:12px}
+.zip-list{display:flex;flex-direction:column;gap:6px;max-height:300px;overflow:auto;margin-top:8px}
+.zip-row{display:flex;align-items:center;justify-content:space-between;gap:10px;background:var(--field);border:1px solid var(--line);border-radius:10px;padding:8px 11px}
 @media (max-width:640px){
 .topbar{flex-wrap:wrap;row-gap:8px}
 .topnav a:not(.icon-btn),#offlineBadge{display:none}

@@ -181,7 +181,25 @@ assert.deepEqual(await wand.manifest.decodeLink(compressed), sampleManifest);
 assert.deepEqual(await wand.manifest.decodeLink(wand.manifest.encodeRecipe(sampleManifest)), sampleManifest);
 
 const sdkSrc = fs.readFileSync(path.join(root, 'public/assets/wand-sdk.js'), 'utf8');
-assert.ok(!/libheif|heic-to/i.test(sdkSrc), 'MIT wand-sdk.js must remain zero-dep and free of LGPL HEIC decoders');
+assert.ok(!/libheif|heic-to|ffmpeg|pdfjs/i.test(sdkSrc), 'MIT wand-sdk.js must remain zero-dep and free of LGPL/GPL/PDF decoders');
+
+// 8b. htmlToMarkdown & estimateTokens unit + pipeline tests
+const mdOut = wand.text.htmlToMarkdown('<nav>Skip me</nav><main><h1>Hello &amp; Welcome</h1><p><strong>Bold</strong> and <em>italic</em> <a href="https://example.com">link</a></p><ul><li>One</li><li>Two</li></ul><table><tr><th>A</th><th>B</th></tr><tr><td>1</td><td>2</td></tr></table><script>alert(1)</script></main><footer>Bye</footer>');
+assert.ok(mdOut.includes('# Hello & Welcome'), 'htmlToMarkdown heading/entity failed: ' + mdOut);
+assert.ok(mdOut.includes('**Bold**') && mdOut.includes('*italic*') && mdOut.includes('[link](https://example.com)'), 'htmlToMarkdown inline failed');
+assert.ok(mdOut.includes('- One') && mdOut.includes('| A | B |') && mdOut.includes('| 1 | 2 |'), 'htmlToMarkdown list/table failed');
+assert.ok(!mdOut.includes('Skip me') && !mdOut.includes('alert(1)') && !mdOut.includes('Bye'), 'htmlToMarkdown boilerplate strip failed');
+
+const tokEn = wand.text.estimateTokens('Hello world, this is a quick LLM token test.');
+assert.ok(tokEn.o200k > 5 && tokEn.claude > 5 && tokEn.gemini > 5 && tokEn.cl100k > 5 && tokEn.segments.length > 0, 'estimateTokens English failed');
+const tokZh = wand.text.estimateTokens('這是一個本地端執行的繁體中文測試句子。');
+assert.ok(tokZh.cjkChars >= 15 && tokZh.cl100k >= tokZh.o200k, 'estimateTokens CJK failed');
+
+const pipeMd = await wand.pipeline.runText([{ id: 'html-to-md' }], '<h2>Pipe</h2><p>Works</p>');
+assert.equal(pipeMd, '## Pipe\n\nWorks');
+const pipeTok = await wand.pipeline.run([{ id: 'token-count' }], wand.io.create('text', 'hello world'));
+assert.equal(pipeTok.type, 'json');
+assert.ok(pipeTok.data.o200k >= 2);
 const standaloneHtml = wand.export.toStandaloneHtml(sampleManifest, sdkSrc);
 assert.ok(standaloneHtml.includes('<!doctype html>') && standaloneHtml.includes('100% Offline Standalone Micro-App'));
 
@@ -212,8 +230,9 @@ for (const alt of ['tinypng', 'cyberchef', 'it-tools']) {
   assert.ok(fs.existsSync(path.join(root, 'dist/alternatives', alt, 'index.html')), `Missing /alternatives/${alt}/`);
   assert.ok(sitemap.includes(`/alternatives/${alt}/`), `Missing /alternatives/${alt}/ in sitemap.xml`);
 }
-for (const slug of ['pdf-merge-split', 'heic-converter', 'pii-redactor', 'image-resizer-cropper', 'image-ocr']) {
+for (const slug of ['pdf-merge-split', 'heic-converter', 'pii-redactor', 'image-resizer-cropper', 'image-ocr', 'doc-to-markdown', 'llm-token-counter', 'pdf-to-images', 'zip-tool', 'video-to-mp3']) {
   assert.ok(fs.existsSync(path.join(root, 'dist/tools', slug, 'index.html')), `Missing /tools/${slug}/`);
+  assert.ok(sitemap.includes(`/tools/${slug}/`), `Missing /tools/${slug}/ in sitemap.xml`);
 }
 
 for (const iconFile of ['favicon.ico', 'favicon.svg', 'favicon-48x48.png', 'favicon-96x96.png', 'apple-touch-icon.png', 'icon-192.png', 'icon-512.png']) {

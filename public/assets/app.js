@@ -1630,28 +1630,183 @@ const CRC_TABLE=(()=>{const t=new Uint32Array(256);
   for(let n=0;n<256;n++){let c=n;for(let k=0;k<8;k++)c=c&1?0xEDB88320^(c>>>1):c>>>1;t[n]=c;}
   return t;})();
 function crc32(u8){let c=0xFFFFFFFF;for(const b of u8)c=CRC_TABLE[(c^b)&0xFF]^(c>>>8);return(c^0xFFFFFFFF)>>>0;}
-async function makeZip(files){ // [{name, blob}] store-only ZIP
+function fmtSize(n){
+  if(!Number.isFinite(n)||n<0)return '0 B';
+  if(n<1024)return n+' B';
+  if(n<1024*1024)return (n/1024).toFixed(1)+' KB';
+  if(n<1024*1024*1024)return (n/(1024*1024)).toFixed(2)+' MB';
+  return (n/(1024*1024*1024)).toFixed(2)+' GB';
+}
+async function pipeStreamBytes(u8,streamCtor,maxBytes=268435456){
+  const cs=new streamCtor('deflate-raw');
+  const w=cs.writable.getWriter();
+  w.write(u8);w.close();
+  const r=cs.readable.getReader();
+  const parts=[];let total=0;
+  for(;;){
+    const {done,value}=await r.read();
+    if(done)break;
+    total+=value.length;
+    if(total>maxBytes)throw new Error('Decompressed entry exceeds 256 MB safety cap');
+    parts.push(value);
+  }
+  const out=new Uint8Array(total);let pos=0;
+  for(const p of parts){out.set(p,pos);pos+=p.length;}
+  return out;
+}
+async function makeZip(files,opts={}){ // [{name, blob|bytes}] optional deflate-raw
   const enc=new TextEncoder(),chunks=[],central=[];let offset=0;
+  const wantDeflate=Boolean(opts.compress)&&typeof CompressionStream==='function';
   for(const f of files){
-    const data=new Uint8Array(await f.blob.arrayBuffer()),name=enc.encode(f.name),crc=crc32(data);
+    const raw=f.bytes instanceof Uint8Array?f.bytes:new Uint8Array(await f.blob.arrayBuffer());
+    const name=enc.encode(String(f.name).replace(/^\/+/,''));
+    const crc=crc32(raw);
+    let body=raw,method=0;
+    if(wantDeflate&&raw.length>32){
+      try{
+        const def=await pipeStreamBytes(raw,CompressionStream,raw.length+1024*1024);
+        if(def.length<raw.length){body=def;method=8;}
+      }catch{}
+    }
     const head=new DataView(new ArrayBuffer(30));
     head.setUint32(0,0x04034b50,true);head.setUint16(4,20,true);head.setUint16(6,0x0800,true);
-    head.setUint32(14,crc,true);head.setUint32(18,data.length,true);head.setUint32(22,data.length,true);
+    head.setUint16(8,method,true);head.setUint32(14,crc,true);
+    head.setUint32(18,body.length,true);head.setUint32(22,raw.length,true);
     head.setUint16(26,name.length,true);
-    chunks.push(new Uint8Array(head.buffer),name,data);
+    chunks.push(new Uint8Array(head.buffer),name,body);
     const cen=new DataView(new ArrayBuffer(46));
     cen.setUint32(0,0x02014b50,true);cen.setUint16(4,20,true);cen.setUint16(6,20,true);
-    cen.setUint16(8,0x0800,true);cen.setUint32(16,crc,true);
-    cen.setUint32(20,data.length,true);cen.setUint32(24,data.length,true);
+    cen.setUint16(8,0x0800,true);cen.setUint16(10,method,true);cen.setUint32(16,crc,true);
+    cen.setUint32(20,body.length,true);cen.setUint32(24,raw.length,true);
     cen.setUint16(28,name.length,true);cen.setUint32(42,offset,true);
     central.push(new Uint8Array(cen.buffer),name);
-    offset+=30+name.length+data.length;
+    offset+=30+name.length+body.length;
   }
   const cenSize=central.reduce((a,c)=>a+c.length,0);
   const end=new DataView(new ArrayBuffer(22));
   end.setUint32(0,0x06054b50,true);end.setUint16(8,files.length,true);end.setUint16(10,files.length,true);
   end.setUint32(12,cenSize,true);end.setUint32(16,offset,true);
   return new Blob([...chunks,...central,new Uint8Array(end.buffer)],{type:'application/zip'});
+}
+function readZip(arrayBuffer){
+  const u8=arrayBuffer instanceof Uint8Array?arrayBuffer:new Uint8Array(arrayBuffer);
+  const dv=new DataView(u8.buffer,u8.byteOffset,u8.byteLength);
+  const minPos=Math.max(0,u8.length-65557);
+  let eocd=-1;
+  for(let i=u8.length-22;i>=minPos;i--){
+    if(dv.getUint32(i,true)===0x06054b50){eocd=i;break;}
+  }
+  if(eocd<0)throw new Error('Not a valid ZIP archive (EOCD marker missing).');
+  const count=dv.getUint16(eocd+10,true);
+  const cdOffset=dv.getUint32(eocd+16,true);
+  const dec=new TextDecoder('utf-8',{fatal:false});
+  const entries=[];let p=cdOffset,totalComp=0,totalUncomp=0;
+  for(let i=0;i<count;i++){
+    if(p+46>u8.length||dv.getUint32(p,true)!==0x02014b50)break;
+    const flags=dv.getUint16(p+8,true);
+    const method=dv.getUint16(p+10,true);
+    const crc=dv.getUint32(p+16,true);
+    const compSize=dv.getUint32(p+20,true);
+    const uncompSize=dv.getUint32(p+24,true);
+    const nLen=dv.getUint16(p+28,true);
+    const eLen=dv.getUint16(p+30,true);
+    const cLen=dv.getUint16(p+32,true);
+    const lOff=dv.getUint32(p+42,true);
+    const name=dec.decode(u8.subarray(p+46,p+46+nLen));
+    p+=46+nLen+eLen+cLen;
+    const isDir=name.endsWith('/');
+    const unsafePath=/^(\/|\\|[a-zA-Z]:)/.test(name)||name.split(/[\\/]/).includes('..');
+    const safeName=name.replace(/\\/g,'/').split('/').filter(s=>s&&s!=='..'&&s!=='.').join('/')||'entry';
+    totalComp+=compSize;totalUncomp+=uncompSize;
+    entries.push({
+      name,safeName,unsafePath,isDir,method,compSize,uncompSize,
+      encrypted:Boolean(flags&1),crc,
+      async bytes(){
+        if(isDir)return new Uint8Array(0);
+        if(flags&1)throw new Error('Password-protected ZIP entries are not supported');
+        if(lOff+30>u8.length||dv.getUint32(lOff,true)!==0x04034b50)throw new Error('Corrupt local header for '+name);
+        const ln=dv.getUint16(lOff+26,true),le=dv.getUint16(lOff+28,true);
+        const start=lOff+30+ln+le;
+        const slice=u8.subarray(start,start+compSize);
+        if(method===0)return new Uint8Array(slice);
+        if(method===8){
+          if(typeof DecompressionStream!=='function')throw new Error('Browser lacks DecompressionStream support');
+          return pipeStreamBytes(slice,DecompressionStream);
+        }
+        throw new Error('Unsupported ZIP compression method '+method);
+      }
+    });
+  }
+  return {entries,totalComp,totalUncomp};
+}
+let _pdfjsWorkerUrl=null;
+async function ensurePdfJs(){
+  const mainCdns=[
+    'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js',
+    'https://unpkg.com/pdfjs-dist@3.11.174/build/pdf.min.js'
+  ];
+  const workerCdns=[
+    'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js',
+    'https://unpkg.com/pdfjs-dist@3.11.174/build/pdf.worker.min.js'
+  ];
+  const lib=await loadExternalScript(mainCdns,()=>window.pdfjsLib);
+  if(!_pdfjsWorkerUrl){
+    let lastErr;
+    for(const u of workerCdns){
+      try{
+        const res=await fetch(u);
+        if(!res.ok)throw new Error('HTTP '+res.status);
+        const code=await res.text();
+        _pdfjsWorkerUrl=URL.createObjectURL(new Blob([code],{type:'text/javascript'}));
+        break;
+      }catch(e){lastErr=e;}
+    }
+    if(!_pdfjsWorkerUrl)throw lastErr||new Error('Failed to fetch PDF.js worker');
+  }
+  lib.GlobalWorkerOptions.workerSrc=_pdfjsWorkerUrl;
+  return lib;
+}
+function parsePageSelection(expr,total){
+  const raw=String(expr||'').trim().toLowerCase();
+  if(!raw||raw==='all')return Array.from({length:total},(_,i)=>i+1);
+  const out=[];
+  for(const part of raw.split(',').map(s=>s.trim()).filter(Boolean)){
+    const m=part.match(/^(\d+)(?:\s*-\s*(\d+))?$/);
+    if(!m)throw new Error(`Invalid page range "${part}" (use e.g. 1-3, 5)`);
+    const a=Number(m[1]),b=m[2]?Number(m[2]):a;
+    if(a<1||b<1||a>total||b>total)throw new Error(`Page ${Math.max(a,b)} out of range (PDF has ${total} pages)`);
+    if(a<=b)for(let q=a;q<=b;q++)out.push(q);
+    else for(let q=a;q>=b;q--)out.push(q);
+  }
+  return out;
+}
+function makeSampleTwoPagePdf(){
+  const enc=new TextEncoder();
+  const pdfStr=t=>'('+t.replace(/\\/g,'\\\\').replace(/\(/g,'\\(').replace(/\)/g,'\\)')+')';
+  const s1=['BT /F1 22 Tf 50 760 Td '+pdfStr('WandTools Quarterly Report')+' Tj',
+    '/F1 12 Tf 0 -34 Td '+pdfStr('Executive Summary')+' Tj',
+    '/F1 11 Tf 0 -22 Td '+pdfStr('All document parsing and image rendering run locally in your browser.')+' Tj',
+    '0 -18 Td '+pdfStr('Zero bytes are uploaded to any external server or cloud storage bucket.')+' Tj',
+    '0 -32 Td '+pdfStr('Key Metrics: 59+ local tools, MIT core SDK, zero runtime dependencies.')+' Tj ET'].join('\n');
+  const s2=['BT /F1 20 Tf 50 760 Td '+pdfStr('Page 2: Engineering Notes')+' Tj',
+    '/F1 11 Tf 0 -30 Td '+pdfStr('PDF pages can be extracted to clean Markdown or rendered to PNG/WebP.')+' Tj',
+    '0 -18 Td '+pdfStr('Use the LLM Token Counter to estimate GPT, Claude, and Gemini costs.')+' Tj ET'].join('\n');
+  const objs=[
+    '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj',
+    '2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>\nendobj',
+    '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 842] /Resources << /Font << /F1 7 0 R >> >> /Contents 5 0 R >>\nendobj',
+    '4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 842] /Resources << /Font << /F1 7 0 R >> >> /Contents 6 0 R >>\nendobj',
+    `5 0 obj\n<< /Length ${s1.length} >>\nstream\n${s1}\nendstream\nendobj`,
+    `6 0 obj\n<< /Length ${s2.length} >>\nstream\n${s2}\nendstream\nendobj`,
+    '7 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj'
+  ];
+  let out='%PDF-1.4\n';const offs=[0];
+  for(const o of objs){offs.push(out.length);out+=o+'\n';}
+  const xrefPos=out.length;
+  out+=`xref\n0 ${objs.length+1}\n0000000000 65535 f \n`;
+  for(let i=1;i<offs.length;i++)out+=String(offs[i]).padStart(10,'0')+' 00000 n \n';
+  out+=`trailer\n<< /Size ${objs.length+1} /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF`;
+  return enc.encode(out);
 }
 IMPL['image-format-converter']=()=>{
   box.innerHTML=`<div class="drop" id="drop" tabindex="0">Drop images here, or click to choose (multiple OK)<br>
@@ -2328,6 +2483,945 @@ IMPL['image-ocr']=()=>{
   $('#ocrDlBtn').addEventListener('click',()=>download('ocr-text.txt',$('#ocrOut').value));
 };
 
+
+/* ---------- v0.6.0: Document to Markdown for LLMs ---------- */
+async function buildSampleDocxBlob(){
+  const enc=new TextEncoder();
+  const contentTypes='<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>';
+  const rootRels='<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>';
+  const docRels='<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdLink1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://wandtools.com" TargetMode="External"/></Relationships>';
+  const numbering='<?xml version="1.0" encoding="UTF-8"?><w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>';
+  const docXml='<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>'+
+    '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Product Spec: Local Workbench</w:t></w:r></w:p>'+
+    '<w:p><w:r><w:t xml:space="preserve">Convert </w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>Word</w:t></w:r><w:r><w:t xml:space="preserve"> and </w:t></w:r><w:r><w:rPr><w:i/></w:rPr><w:t>PDF</w:t></w:r><w:r><w:t xml:space="preserve"> files at </w:t></w:r><w:hyperlink r:id="rIdLink1"><w:r><w:t>WandTools</w:t></w:r></w:hyperlink><w:r><w:t>.</w:t></w:r></w:p>'+
+    '<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Zero server uploads</w:t></w:r></w:p>'+
+    '<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Clean GFM tables and lists</w:t></w:r></w:p>'+
+    '<w:tbl>'+
+      '<w:tr><w:tc><w:p><w:r><w:t>Format</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Engine</w:t></w:r></w:p></w:tc></w:tr>'+
+      '<w:tr><w:tc><w:p><w:r><w:t>.docx</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Browser XML parser</w:t></w:r></w:p></w:tc></w:tr>'+
+      '<w:tr><w:tc><w:p><w:r><w:t>.pdf</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Local PDF.js</w:t></w:r></w:p></w:tc></w:tr>'+
+    '</w:tbl>'+
+    '</w:body></w:document>';
+  return makeZip([
+    {name:'[Content_Types].xml',bytes:enc.encode(contentTypes)},
+    {name:'_rels/.rels',bytes:enc.encode(rootRels)},
+    {name:'word/_rels/document.xml.rels',bytes:enc.encode(docRels)},
+    {name:'word/numbering.xml',bytes:enc.encode(numbering)},
+    {name:'word/document.xml',bytes:enc.encode(docXml)}
+  ],{compress:true});
+}
+function xmlKids(el,tag){return [...(el?.children||[])].filter(c=>c.localName===tag);}
+function xmlAttr(el,name){return el?.getAttribute('w:'+name)||el?.getAttribute('r:'+name)||el?.getAttribute(name)||'';}
+async function docxBufferToMarkdown(buf,opts={}){
+  const {entries}=readZip(buf);
+  const byName=n=>entries.find(e=>e.name.toLowerCase()===n.toLowerCase());
+  const docEntry=byName('word/document.xml');
+  if(!docEntry)throw new Error('Missing word/document.xml — is this a valid .docx file?');
+  const dec=new TextDecoder();
+  const parser=new DOMParser();
+  const docXml=parser.parseFromString(dec.decode(await docEntry.bytes()),'application/xml');
+  const relMap={};
+  const relEntry=byName('word/_rels/document.xml.rels');
+  if(relEntry){
+    const relXml=parser.parseFromString(dec.decode(await relEntry.bytes()),'application/xml');
+    for(const r of xmlKids(relXml.documentElement,'Relationship')){
+      const id=r.getAttribute('Id'),target=r.getAttribute('Target');
+      if(id&&target)relMap[id]=target;
+    }
+  }
+  const numFmts={};
+  const numEntry=byName('word/numbering.xml');
+  if(numEntry){
+    const nXml=parser.parseFromString(dec.decode(await numEntry.bytes()),'application/xml');
+    const absFmt={};
+    for(const an of xmlKids(nXml.documentElement,'abstractNum')){
+      const aid=xmlAttr(an,'abstractNumId');
+      const lvl=xmlKids(an,'lvl')[0];
+      const nf=lvl?xmlKids(lvl,'numFmt')[0]:null;
+      if(aid&&nf)absFmt[aid]=xmlAttr(nf,'val');
+    }
+    for(const num of xmlKids(nXml.documentElement,'num')){
+      const nid=xmlAttr(num,'numId');
+      const ref=xmlKids(num,'abstractNumId')[0];
+      if(nid&&ref)numFmts[nid]=absFmt[xmlAttr(ref,'val')]||'bullet';
+    }
+  }
+  const runToMd=r=>{
+    const rPr=xmlKids(r,'rPr')[0];
+    let txt='';
+    for(const c of r.children||[]){
+      if(c.localName==='t')txt+=c.textContent||'';
+      else if(c.localName==='tab')txt+='\t';
+      else if(c.localName==='br')txt+='\n';
+    }
+    if(!txt)return '';
+    if(!rPr)return txt;
+    const has=n=>xmlKids(rPr,n).length>0&&xmlAttr(xmlKids(rPr,n)[0],'val')!=='0'&&xmlAttr(xmlKids(rPr,n)[0],'val')!=='false';
+    const fontEl=xmlKids(rPr,'rFonts')[0];
+    const mono=fontEl&&/mono|consolas|courier|menlo/i.test(xmlAttr(fontEl,'ascii')+' '+xmlAttr(fontEl,'hAnsi'));
+    if(mono&&!txt.includes('`'))txt='`'+txt+'`';
+    if(has('strike'))txt='~~'+txt+'~~';
+    if(has('b')&&has('i'))txt='***'+txt.trim()+'***';
+    else if(has('b'))txt='**'+txt.trim()+'**';
+    else if(has('i'))txt='*'+txt.trim()+'*';
+    return txt;
+  };
+  const paraInline=p=>{
+    let out='';
+    for(const c of p.children||[]){
+      if(c.localName==='r')out+=runToMd(c);
+      else if(c.localName==='hyperlink'){
+        const rid=xmlAttr(c,'id');
+        const url=relMap[rid]||'';
+        const inner=xmlKids(c,'r').map(runToMd).join('').trim();
+        out+=(!opts.stripLinks&&url)?`[${inner||url}](${url})`:inner;
+      }
+    }
+    return out.trim();
+  };
+  const body=xmlKids(docXml.documentElement,'body')[0];
+  if(!body)return '';
+  const blocks=[];let olCount=0;
+  for(const node of body.children||[]){
+    if(node.localName==='p'){
+      const txt=paraInline(node);
+      if(!txt){olCount=0;continue;}
+      const pPr=xmlKids(node,'pPr')[0];
+      const styleEl=pPr?xmlKids(pPr,'pStyle')[0]:null;
+      const st=styleEl?xmlAttr(styleEl,'val'):'';
+      const numPr=pPr?xmlKids(pPr,'numPr')[0]:null;
+      const hm=st.match(/^(?:Heading|heading)\s*([1-6])$/);
+      if(st==='Title'){olCount=0;blocks.push('# '+txt);}
+      else if(st==='Subtitle'){olCount=0;blocks.push('## '+txt);}
+      else if(hm){olCount=0;blocks.push('#'.repeat(Number(hm[1]))+' '+txt);}
+      else if(numPr){
+        const nid=xmlAttr(xmlKids(numPr,'numId')[0],'val');
+        const ilvl=Number(xmlAttr(xmlKids(numPr,'ilvl')[0],'val')||0);
+        const pad='  '.repeat(Math.min(ilvl,4));
+        const fmt=numFmts[nid]||'bullet';
+        if(fmt==='decimal'||fmt==='lowerLetter'||fmt==='upperLetter')blocks.push(`${pad}${++olCount}. ${txt}`);
+        else{olCount=0;blocks.push(`${pad}- ${txt}`);}
+      }else{olCount=0;blocks.push(txt);}
+    }else if(node.localName==='tbl'){
+      olCount=0;
+      const rows=xmlKids(node,'tr').map(tr=>xmlKids(tr,'tc').map(tc=>xmlKids(tc,'p').map(paraInline).filter(Boolean).join(' ').replace(/\|/g,'\\|').trim()));
+      if(rows.length){
+        const cols=Math.max(...rows.map(r=>r.length));
+        const pad=r=>Array.from({length:cols},(_,i)=>r[i]??'');
+        blocks.push([`| ${pad(rows[0]).join(' | ')} |`,`| ${Array(cols).fill('---').join(' | ')} |`,...rows.slice(1).map(r=>`| ${pad(r).join(' | ')} |`)].join('\n'));
+      }
+    }
+  }
+  return blocks.join('\n\n').replace(/\n{3,}/g,'\n\n').trim();
+}
+async function pdfBufferToMarkdown(buf,onStatus){
+  onStatus?.('Loading PDF.js locally…');
+  const lib=await ensurePdfJs();
+  const doc=await lib.getDocument({data:buf instanceof Uint8Array?buf:new Uint8Array(buf)}).promise;
+  const pages=[];let totalChars=0;
+  for(let p=1;p<=doc.numPages;p++){
+    onStatus?.(`Extracting page ${p} / ${doc.numPages}…`);
+    const page=await doc.getPage(p);
+    const tc=await page.getTextContent();
+    const items=tc.items.filter(it=>it.str&&it.str.trim()).map(it=>({
+      str:it.str,
+      x:it.transform[4],
+      y:it.transform[5],
+      h:Math.abs(it.transform[3]||it.height||10)
+    }));
+    if(!items.length)continue;
+    const heights=items.map(i=>Math.round(i.h*10)/10).sort((a,b)=>a-b);
+    const bodyH=heights[Math.floor(heights.length/2)]||11;
+    // Group text items into horizontal lines by Y coordinate
+    items.sort((a,b)=>Math.abs(b.y-a.y)>3?b.y-a.y:a.x-b.x);
+    const lines=[];
+    for(const it of items){
+      const last=lines[lines.length-1];
+      if(last&&Math.abs(last.y-it.y)<=Math.max(3,bodyH*0.35)){
+        last.text+=(last.text.endsWith(' ')||it.str.startsWith(' ')?'':' ')+it.str;
+        last.maxH=Math.max(last.maxH,it.h);
+      }else lines.push({y:it.y,text:it.str.trim(),maxH:it.h});
+    }
+    const mdLines=lines.map(l=>{
+      const t=l.text.replace(/\s+/g,' ').trim();
+      totalChars+=t.length;
+      if(l.maxH>=bodyH*1.35&&t.length<120)return '# '+t;
+      if(l.maxH>=bodyH*1.15&&t.length<120)return '## '+t;
+      return t;
+    });
+    pages.push((doc.numPages>1?`<!-- Page ${p} -->\n`:'')+mdLines.join('\n\n'));
+  }
+  return {markdown:pages.join('\n\n---\n\n').trim(),pages:doc.numPages,chars:totalChars};
+}
+function simpleMdPreview(md){
+  return esc(md)
+    .replace(/^###### (.+)$/gm,'<h6>$1</h6>').replace(/^##### (.+)$/gm,'<h5>$1</h5>')
+    .replace(/^#### (.+)$/gm,'<h4>$1</h4>').replace(/^### (.+)$/gm,'<h3>$1</h3>')
+    .replace(/^## (.+)$/gm,'<h2>$1</h2>').replace(/^# (.+)$/gm,'<h1>$1</h1>')
+    .replace(/```[\w-]*\n([\s\S]*?)```/g,'<pre><code>$1</code></pre>')
+    .replace(/`([^`]+)`/g,'<code>$1</code>')
+    .replace(/\*\*([^*]+)\*\*/g,'<strong>$1</strong>').replace(/\*([^*]+)\*/g,'<em>$1</em>')
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g,'<a href="$2" target="_blank" rel="noopener">$1</a>')
+    .replace(/^---$/gm,'<hr>').replace(/^- (.+)$/gm,'<li>$1</li>')
+    .replace(/\n{2,}/g,'<br><br>');
+}
+
+IMPL['doc-to-markdown']=()=>{
+  const SAMPLE_HTML=`<!doctype html><html><body><nav><a href="/">Home</a> | <a href="/pricing">Pricing</a></nav>
+<main><article><h1>Local-First Document Parsing</h1>
+<p>Convert messy web pages into <strong>clean Markdown</strong> with <em>zero server uploads</em> for <a href="https://wandtools.com">LLM prompts</a>.</p>
+<h2>Why Markdown saves tokens</h2>
+<ul><li>Removes <code>&lt;nav&gt;</code>, scripts, and boilerplate HTML</li><li>Keeps tables, headings, and code fences intact</li></ul>
+<table><tr><th>Input</th><th>Output</th></tr><tr><td>HTML / Word</td><td>Clean GFM Markdown</td></tr><tr><td>PDF</td><td>Structured text</td></tr></table>
+<pre><code class="language-js">const md = wand.text.htmlToMarkdown(rawHtml);</code></pre>
+</article></main><footer>Copyright 2026 Example Corp</footer></body></html>`;
+  let tab='file',viewMode='raw',rawMd='',rawInputLen=0,sourceName='document';
+  box.innerHTML=`
+  <div class="tab-row">
+    <button type="button" class="btn primary btn-sm" data-dtab="file">📄 Upload (.docx / .pdf / .html / .txt)</button>
+    <button type="button" class="btn btn-sm" data-dtab="paste">📋 Paste HTML / Rich Text</button>
+  </div>
+  <div id="dmFilePane">
+    <div class="drop" id="dmDrop">Drop a <strong>.docx</strong>, <strong>.pdf</strong>, <strong>.html</strong>, or <strong>.txt</strong> file here, or click to browse<br><small>100% local conversion — files never leave your browser</small></div>
+    <input type="file" id="dmFile" accept=".docx,.pdf,.html,.htm,.txt,.md,text/html,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document" hidden>
+  </div>
+  <div id="dmPastePane" hidden>
+    <label class="lbl">Paste HTML or copy rich text straight from a web page / Word</label>
+    <textarea id="dmHtmlIn" style="min-height:140px" placeholder="<h1>Title</h1><p>Paste HTML or rich formatted text here…</p>"></textarea>
+  </div>
+  <div class="btns" style="margin:12px 0">
+    <button type="button" class="btn btn-sm" id="dmSampleHtml">Sample HTML article</button>
+    <button type="button" class="btn btn-sm" id="dmSampleDocx">Sample .docx</button>
+    <button type="button" class="btn btn-sm" id="dmSamplePdf">Sample .pdf</button>
+  </div>
+  <div class="row" style="margin-bottom:10px;align-items:center">
+    <label style="display:flex;gap:7px;align-items:center;cursor:pointer"><input type="checkbox" id="dmClean" checked> Strip nav / footer / scripts</label>
+    <label style="display:flex;gap:7px;align-items:center;cursor:pointer"><input type="checkbox" id="dmFront"> Add YAML frontmatter</label>
+    <label style="display:flex;gap:7px;align-items:center;cursor:pointer"><input type="checkbox" id="dmStripMedia"> Text-only (strip links &amp; images)</label>
+  </div>
+  <p id="dmStatus" style="color:var(--muted);font-size:13.5px;margin:4px 0"></p>
+  <p class="err" id="dmErr"></p>
+  <div class="demo-head" style="margin:10px 0 6px">
+    <div id="dmStats" style="display:flex;gap:6px;flex-wrap:wrap"></div>
+    <div class="btns" style="margin:0">
+      <button type="button" class="btn btn-sm primary" data-dview="raw">Markdown</button>
+      <button type="button" class="btn btn-sm" data-dview="prev">Preview</button>
+    </div>
+  </div>
+  <textarea id="dmOut" style="min-height:220px" readonly placeholder="Clean Markdown output will appear here…"></textarea>
+  <div id="dmPreview" class="md-preview" hidden></div>
+  <div class="btns" style="margin-top:12px">
+    <button type="button" class="btn primary" id="dmCopy">Copy Markdown</button>
+    <button type="button" class="btn" id="dmDl">⬇ Download .md</button>
+    <button type="button" class="btn" id="dmSendTok">Send to Token Counter →</button>
+  </div>`;
+
+  const applyOutput=(md,inLen,name)=>{
+    rawMd=md;rawInputLen=inLen||0;sourceName=(name||'document').replace(/\.[^.]+$/,'');
+    let finalMd=md;
+    if($('#dmFront').checked&&md){
+      finalMd=`---\nsource: ${JSON.stringify(name||'pasted-content')}\nconverted: ${new Date().toISOString().slice(0,10)}\n---\n\n${md}`;
+    }
+    $('#dmOut').value=finalMd;
+    $('#dmPreview').innerHTML=simpleMdPreview(finalMd);
+    const est=window.wand.text.estimateTokens(finalMd);
+    const rawEst=inLen>finalMd.length?window.wand.text.estimateTokens('x'.repeat(Math.min(inLen,20000))).o200k*(inLen>20000?inLen/20000:1):0;
+    const saved=rawEst>est.o200k?Math.round((1-est.o200k/rawEst)*100):0;
+    $('#dmStats').innerHTML=finalMd
+      ?`<span class="badge badge-safe">~${est.o200k.toLocaleString()} tokens (o200k)</span><span class="badge">${est.chars.toLocaleString()} chars · ${est.words.toLocaleString()} words</span>`+(saved>3?`<span class="badge badge-sandbox">~${saved}% smaller than raw HTML</span>`:'')
+      :'';
+  };
+  const convertHtml=(html,name='pasted.html')=>{
+    const md=window.wand.text.htmlToMarkdown(html,{
+      stripBoilerplate:$('#dmClean').checked,
+      stripLinks:$('#dmStripMedia').checked,
+      stripImages:$('#dmStripMedia').checked
+    });
+    applyOutput(md,html.length,name);
+    $('#dmErr').textContent='';$('#dmStatus').textContent=`✓ Converted ${name} locally`;
+  };
+  let lastFile=null;
+  const processFile=async f=>{
+    if(!f)return;
+    lastFile=f;$('#dmErr').textContent='';$('#dmStatus').textContent=`Reading ${f.name}…`;
+    try{
+      const ext=(f.name.split('.').pop()||'').toLowerCase();
+      if(ext==='docx'){
+        const md=await docxBufferToMarkdown(await f.arrayBuffer(),{stripLinks:$('#dmStripMedia').checked});
+        applyOutput(md,0,f.name);$('#dmStatus').textContent=`✓ Converted ${f.name} (${fmtSize(f.size)}) locally`;
+      }else if(ext==='pdf'){
+        const res=await pdfBufferToMarkdown(await f.arrayBuffer(),msg=>{$('#dmStatus').textContent=msg;});
+        applyOutput(res.markdown,0,f.name);
+        $('#dmStatus').innerHTML=res.chars===0
+          ?'⚠ No embedded text found (likely a scanned PDF). Try <a href="/tools/image-ocr/">Image to Text (OCR) →</a>'
+          :`✓ Extracted ${res.pages} page(s) from ${esc(f.name)} locally`;
+      }else if(ext==='html'||ext==='htm'){
+        convertHtml(await f.text(),f.name);
+      }else{
+        const txt=await f.text();
+        applyOutput(txt.trim(),0,f.name);$('#dmStatus').textContent=`✓ Loaded ${f.name}`;
+      }
+    }catch(e){$('#dmErr').textContent=e.message;$('#dmStatus').textContent='';}
+  };
+  $$('[data-dtab]').forEach(b=>b.addEventListener('click',()=>{
+    tab=b.dataset.dtab;
+    $$('[data-dtab]').forEach(x=>x.classList.toggle('primary',x===b));
+    $('#dmFilePane').hidden=tab!=='file';$('#dmPastePane').hidden=tab!=='paste';
+  }));
+  $$('[data-dview]').forEach(b=>b.addEventListener('click',()=>{
+    viewMode=b.dataset.dview;
+    $$('[data-dview]').forEach(x=>x.classList.toggle('primary',x===b));
+    $('#dmOut').hidden=viewMode!=='raw';$('#dmPreview').hidden=viewMode!=='prev';
+  }));
+  const drop=$('#dmDrop'),fin=$('#dmFile');
+  drop.addEventListener('click',()=>fin.click());
+  drop.addEventListener('dragover',e=>{e.preventDefault();drop.classList.add('over');});
+  drop.addEventListener('dragleave',()=>drop.classList.remove('over'));
+  drop.addEventListener('drop',e=>{e.preventDefault();drop.classList.remove('over');processFile(e.dataTransfer.files[0]);});
+  fin.addEventListener('change',()=>processFile(fin.files[0]));
+  $('#dmHtmlIn').addEventListener('paste',e=>{
+    const html=e.clipboardData?.getData('text/html');
+    if(html){e.preventDefault();$('#dmHtmlIn').value=html;convertHtml(html,'clipboard.html');}
+  });
+  $('#dmHtmlIn').addEventListener('input',()=>convertHtml($('#dmHtmlIn').value,'pasted.html'));
+  ['dmClean','dmFront','dmStripMedia'].forEach(id=>$('#'+id).addEventListener('change',()=>{
+    if(id==='dmFront'){applyOutput(rawMd,rawInputLen,sourceName);return;}
+    if(tab==='paste'&&$('#dmHtmlIn').value)convertHtml($('#dmHtmlIn').value,'pasted.html');
+    else if(lastFile)processFile(lastFile);
+  }));
+  $('#dmSampleHtml').addEventListener('click',()=>{
+    $('[data-dtab="paste"]').click();$('#dmHtmlIn').value=SAMPLE_HTML;convertHtml(SAMPLE_HTML,'sample-article.html');
+  });
+  $('#dmSampleDocx').addEventListener('click',async()=>{
+    const blob=await buildSampleDocxBlob();
+    await processFile(new File([blob],'sample-spec.docx',{type:'application/vnd.openxmlformats-officedocument.wordprocessingml.document'}));
+  });
+  $('#dmSamplePdf').addEventListener('click',async()=>{
+    const bytes=makeSampleTwoPagePdf();
+    await processFile(new File([bytes],'sample-report.pdf',{type:'application/pdf'}));
+  });
+  $('#dmCopy').addEventListener('click',()=>copyText($('#dmOut').value));
+  $('#dmDl').addEventListener('click',()=>download(sourceName+'.md',$('#dmOut').value,'text/markdown'));
+  $('#dmSendTok').addEventListener('click',()=>{
+    if(!$('#dmOut').value){toast('Convert a document first');return;}
+    try{sessionStorage.setItem('wand_tok_in',$('#dmOut').value);}catch{}
+    location.href='/tools/llm-token-counter/';
+  });
+};
+
+/* ---------- v0.6.0: LLM Token Counter & Cost Calculator ---------- */
+IMPL['llm-token-counter']=()=>{
+  const MODELS=[
+    {id:'gpt-4o',name:'GPT-4o',vendor:'OpenAI',fam:'o200k',ctx:128000,inP:2.50,outP:10.00,cacheDisc:0.50},
+    {id:'gpt-4o-mini',name:'GPT-4o-mini',vendor:'OpenAI',fam:'o200k',ctx:128000,inP:0.15,outP:0.60,cacheDisc:0.50},
+    {id:'o3-mini',name:'o3-mini',vendor:'OpenAI',fam:'o200k',ctx:200000,inP:1.10,outP:4.40,cacheDisc:0.50},
+    {id:'claude-sonnet',name:'Claude Sonnet',vendor:'Anthropic',fam:'claude',ctx:200000,inP:3.00,outP:15.00,cacheDisc:0.90},
+    {id:'claude-haiku',name:'Claude Haiku',vendor:'Anthropic',fam:'claude',ctx:200000,inP:0.80,outP:4.00,cacheDisc:0.90},
+    {id:'claude-opus',name:'Claude Opus',vendor:'Anthropic',fam:'claude',ctx:200000,inP:15.00,outP:75.00,cacheDisc:0.90},
+    {id:'gemini-pro',name:'Gemini Pro',vendor:'Google',fam:'gemini',ctx:1000000,inP:1.25,outP:10.00,cacheDisc:0.75},
+    {id:'gemini-flash',name:'Gemini Flash',vendor:'Google',fam:'gemini',ctx:1000000,inP:0.30,outP:2.50,cacheDisc:0.75},
+    {id:'gemini-lite',name:'Gemini Flash-Lite',vendor:'Google',fam:'gemini',ctx:1000000,inP:0.10,outP:0.40,cacheDisc:0.75},
+    {id:'deepseek-v3',name:'DeepSeek-V3',vendor:'DeepSeek',fam:'cl100k',ctx:128000,inP:0.27,outP:1.10,cacheDisc:0.74},
+    {id:'deepseek-r1',name:'DeepSeek-R1',vendor:'DeepSeek',fam:'cl100k',ctx:128000,inP:0.55,outP:2.19,cacheDisc:0.74}
+  ];
+  const SAMPLES={
+    en:'Summarize the key architectural decisions behind a local-first browser workbench that executes user-submitted JavaScript inside a null-origin sandboxed iframe with strict CSP headers and zero network access.',
+    ts:'export async function runPipeline<T>(steps: Step[], input: T): Promise<T> {\n  let state: unknown = input;\n  for (const step of steps) {\n    state = await step.transform(state, step.params);\n  }\n  return state as T;\n}',
+    zh:'請幫我把以下會議紀要整理成重點摘要、待辦事項（含負責人與截止日期），以及下週需要追蹤的風險項目。所有資料皆在瀏覽器本地端計算，不會上傳至任何伺服器。',
+    json:'{\n  "model": "gpt-4o",\n  "temperature": 0.2,\n  "messages": [\n    {"role": "system", "content": "Be concise and return valid JSON."},\n    {"role": "user", "content": "List 3 privacy advantages of local-first web apps."}\n  ]\n}'
+  };
+  let prefill=SAMPLES.en;
+  try{const s=sessionStorage.getItem('wand_tok_in');if(s){prefill=s;sessionStorage.removeItem('wand_tok_in');}}catch{}
+  box.innerHTML=`
+  <div class="btns" style="margin:0 0 8px">
+    <button type="button" class="btn btn-sm" data-tsamp="en">Sample: English</button>
+    <button type="button" class="btn btn-sm" data-tsamp="ts">Sample: TypeScript</button>
+    <button type="button" class="btn btn-sm" data-tsamp="zh">Sample: 繁體中文</button>
+    <button type="button" class="btn btn-sm" data-tsamp="json">Sample: JSON</button>
+    <label class="btn btn-sm" style="cursor:pointer">📂 Load file<input type="file" id="tkFile" accept=".txt,.md,.json,.csv,.js,.ts,.py,.html,.xml,.yaml,.yml" hidden></label>
+    <button type="button" class="btn btn-sm" id="tkClear">Clear</button>
+  </div>
+  <textarea id="tkIn" style="min-height:150px" spellcheck="false" placeholder="Paste your prompt, document, or code here…">${esc(prefill)}</textarea>
+  <div class="row" style="margin-top:12px">
+    <div><label class="lbl">Active Tokenizer</label><select id="tkFam">
+      <option value="o200k">GPT-4o / o3 (o200k)</option>
+      <option value="claude">Claude (Sonnet / Haiku / Opus)</option>
+      <option value="gemini">Gemini (Pro / Flash)</option>
+      <option value="cl100k">GPT-4 / DeepSeek (cl100k)</option>
+    </select></div>
+    <div class="narrow"><label class="lbl">Output tokens / call</label><input type="number" id="tkOut" value="500" min="0" max="200000">
+      <div class="pill-row"><button type="button" class="btn btn-sm" data-tout="250">250</button><button type="button" class="btn btn-sm" data-tout="1000">1K</button><button type="button" class="btn btn-sm" data-tout="4000">4K</button><button type="button" class="btn btn-sm" data-tout="16000">16K</button></div>
+    </div>
+    <div class="narrow"><label class="lbl">Requests / Runs</label><input type="number" id="tkRuns" value="1" min="1" max="10000000">
+      <div class="pill-row"><button type="button" class="btn btn-sm" data-trun="1">1</button><button type="button" class="btn btn-sm" data-trun="100">100</button><button type="button" class="btn btn-sm" data-trun="1000">1K</button><button type="button" class="btn btn-sm" data-trun="10000">10K</button></div>
+    </div>
+    <div><label class="lbl">Prompt Cache Hit: <span id="tkCacheLbl">0%</span></label><input type="range" id="tkCache" min="0" max="90" step="5" value="0"></div>
+  </div>
+  <div class="row" style="margin:14px 0" id="tkKpis"></div>
+  <div class="bar-track" title="Context window usage"><div class="bar-fill" id="tkCtxBar"></div></div>
+  <p id="tkCtxText" style="color:var(--muted);font-size:13px;margin:4px 0 14px"></p>
+  <div style="overflow-x:auto">
+    <table class="kv" style="min-width:580px">
+      <thead><tr><th style="text-align:left">Model</th><th style="text-align:right">Input Tok</th><th style="text-align:right">$/Call</th><th style="text-align:right" id="tkTotalHead">Total (1×)</th><th style="text-align:right">Context</th></tr></thead>
+      <tbody id="tkTable"></tbody>
+    </table>
+  </div>
+  <div class="row" style="margin-top:12px;align-items:end">
+    <div><label class="lbl">Custom Model $/1M Input</label><input type="number" id="tkCustIn" value="1.00" step="0.05" min="0"></div>
+    <div><label class="lbl">Custom Model $/1M Output</label><input type="number" id="tkCustOut" value="5.00" step="0.05" min="0"></div>
+    <div id="tkCustRes" style="font-weight:700;padding-bottom:10px"></div>
+  </div>
+  <details style="margin-top:14px" open><summary style="cursor:pointer;font-weight:700;color:var(--muted)">Visual Token Breakdown (first 600 chunks)</summary>
+    <div class="tok-vis" id="tkVis" style="margin-top:8px"></div>
+  </details>
+  <p style="color:var(--muted);font-size:12.5px;margin-top:10px">Note: Counts use a fast local BPE-inspired heuristic (~±5% of exact server tokenizers) so zero data leaves your browser. API prices fluctuate — adjust via the Custom Model inputs above if needed.</p>`;
+
+  const fmtUsd=v=>v===0?'$0.00':v<0.0001?'$'+v.toFixed(6):v<0.01?'$'+v.toFixed(4):'$'+v.toFixed(v<10?3:2);
+  const update=()=>{
+    const text=$('#tkIn').value;
+    const est=window.wand.text.estimateTokens(text);
+    const fam=$('#tkFam').value;
+    const outTok=Math.max(0,Number($('#tkOut').value)||0);
+    const runs=Math.max(1,Number($('#tkRuns').value)||1);
+    const cachePct=Number($('#tkCache').value)||0;
+    $('#tkCacheLbl').textContent=cachePct+'%';
+    $('#tkTotalHead').textContent=`Total (${runs.toLocaleString()}×)`;
+    const activeTok=est[fam]||0;
+    const ctxWin=fam==='gemini'?1000000:fam==='claude'?200000:128000;
+    const pct=Math.min(100,(activeTok/ctxWin)*100);
+    $('#tkKpis').innerHTML=`
+      <div class="tool-box" style="padding:12px 14px"><div class="lbl">Estimated Tokens (${fam})</div><div style="font-size:28px;font-weight:800">${activeTok.toLocaleString()}</div></div>
+      <div class="tool-box" style="padding:12px 14px"><div class="lbl">Characters / Words</div><div style="font-size:22px;font-weight:750">${est.chars.toLocaleString()} / ${est.words.toLocaleString()}</div></div>
+      <div class="tool-box" style="padding:12px 14px"><div class="lbl">UTF-8 Bytes / Lines</div><div style="font-size:22px;font-weight:750">${est.bytes.toLocaleString()} / ${est.lines.toLocaleString()}</div></div>`;
+    $('#tkCtxBar').style.width=pct+'%';
+    $('#tkCtxBar').style.background=pct>85?'var(--red)':pct>60?'var(--warn)':'linear-gradient(90deg,var(--accent),var(--violet))';
+    $('#tkCtxText').textContent=`${activeTok.toLocaleString()} / ${ctxWin.toLocaleString()} tokens (${pct.toFixed(2)}% of active model context window)`;
+
+    const cFrac=cachePct/100;
+    $('#tkTable').innerHTML=MODELS.map(m=>{
+      const inT=est[m.fam]||0;
+      const effIn=(inT*(1-cFrac))+(inT*cFrac*(1-m.cacheDisc));
+      const callCost=(effIn/1e6)*m.inP+(outTok/1e6)*m.outP;
+      const totCost=callCost*runs;
+      const ctxPct=(inT/m.ctx)*100;
+      return `<tr${m.fam===fam?' style="background:rgba(167,139,250,.09)"':''}><td><strong>${m.name}</strong> <small style="color:var(--muted)">${m.vendor} · $${m.inP}/$${m.outP}</small></td><td style="text-align:right;font-family:ui-monospace,monospace">${inT.toLocaleString()}</td><td style="text-align:right;font-family:ui-monospace,monospace">${fmtUsd(callCost)}</td><td style="text-align:right;font-weight:700;font-family:ui-monospace,monospace">${fmtUsd(totCost)}</td><td style="text-align:right;color:${ctxPct>90?'var(--red)':'var(--muted)'}">${ctxPct.toFixed(2)}%</td></tr>`;
+    }).join('');
+    const custIn=Math.max(0,Number($('#tkCustIn').value)||0),custOut=Math.max(0,Number($('#tkCustOut').value)||0);
+    const custCall=(activeTok/1e6)*custIn+(outTok/1e6)*custOut;
+    $('#tkCustRes').textContent=`Custom: ${fmtUsd(custCall)} / call · ${fmtUsd(custCall*runs)} total`;
+    $('#tkVis').innerHTML=est.segments.slice(0,600).map((sg,i)=>{
+      const disp=esc(sg.text).replace(/ /g,'·').replace(/\n/g,'↵\n');
+      return `<span class="tok-chip t${i%5}" title="${sg.tokens} est. token(s)">${disp}</span>`;
+    }).join('')+(est.segments.length>600?`<span class="badge" style="margin:4px">… +${(est.segments.length-600).toLocaleString()} more chunks</span>`:'');
+  };
+  ['tkIn','tkFam','tkOut','tkRuns','tkCache','tkCustIn','tkCustOut'].forEach(id=>{
+    $('#'+id).addEventListener(id==='tkFam'?'change':'input',update);
+  });
+  $$('[data-tsamp]').forEach(b=>b.addEventListener('click',()=>{$('#tkIn').value=SAMPLES[b.dataset.tsamp];update();}));
+  $$('[data-tout]').forEach(b=>b.addEventListener('click',()=>{$('#tkOut').value=b.dataset.tout;update();}));
+  $$('[data-trun]').forEach(b=>b.addEventListener('click',()=>{$('#tkRuns').value=b.dataset.trun;update();}));
+  $('#tkClear').addEventListener('click',()=>{$('#tkIn').value='';update();});
+  $('#tkFile').addEventListener('change',async e=>{const f=e.target.files[0];if(!f)return;$('#tkIn').value=await f.text();update();});
+  update();
+};
+
+/* ---------- v0.6.0: PDF to Images (lazy-loaded pdfjs-dist Apache-2.0) ---------- */
+IMPL['pdf-to-images']=()=>{
+  let pdfBytes=null,pdfName='document',rendered=[];
+  box.innerHTML=`
+  <div style="margin-bottom:10px"><span class="badge badge-safe">🔒 Local PDF.js (Apache-2.0) · Zero uploads</span></div>
+  <div class="drop" id="piDrop">Drop a PDF file here, or click to choose<br><small>Render pages to crisp PNG, JPEG, or WebP images locally</small></div>
+  <input type="file" id="piFile" accept="application/pdf,.pdf" hidden>
+  <div class="btns" style="margin:10px 0">
+    <button type="button" class="btn btn-sm" id="piSample">Load sample 2-page PDF</button>
+    <button type="button" class="btn btn-sm" id="piClear">Clear</button>
+  </div>
+  <div class="row" style="margin-top:8px">
+    <div class="narrow"><label class="lbl">Format</label><select id="piFmt"><option value="image/png">PNG (Lossless)</option><option value="image/jpeg">JPEG (Smaller)</option><option value="image/webp">WebP (Modern)</option></select></div>
+    <div class="narrow"><label class="lbl">Scale / DPI</label><select id="piScale"><option value="1">1× (72 DPI)</option><option value="2" selected>2× (144 DPI)</option><option value="3">3× (216 DPI)</option></select></div>
+    <div class="narrow"><label class="lbl">Quality: <span id="piQLbl">90%</span></label><input type="range" id="piQ" min="60" max="100" value="90"></div>
+    <div class="narrow"><label class="lbl">Page Range</label><input type="text" id="piRange" value="all" placeholder="all or 1-3, 5"></div>
+  </div>
+  <div class="btns" style="margin:12px 0">
+    <button type="button" class="btn primary" id="piRender" disabled>Render Pages</button>
+    <button type="button" class="btn" id="piZip" disabled>📦 Download all (.zip)</button>
+  </div>
+  <div class="prog-track" id="piProgWrap" hidden><div class="prog-fill" id="piProg"></div></div>
+  <p id="piStatus" style="color:var(--muted);font-size:13.5px;margin:4px 0"></p>
+  <p class="err" id="piErr"></p>
+  <div class="thumb-grid" id="piGallery"></div>
+  <p style="color:var(--muted);font-size:13px;margin-top:14px">Need to combine or split PDFs instead? <a href="/tools/pdf-merge-split/">PDF Merge &amp; Split →</a> · Want clean text for LLMs? <a href="/tools/doc-to-markdown/">Document to Markdown →</a></p>`;
+
+  const loadBytes=(bytes,name)=>{
+    pdfBytes=bytes;pdfName=(name||'document').replace(/\.pdf$/i,'');
+    rendered.forEach(r=>URL.revokeObjectURL(r.url));rendered=[];
+    $('#piGallery').innerHTML='';$('#piZip').disabled=true;$('#piRender').disabled=false;$('#piErr').textContent='';
+    $('#piStatus').textContent=`Loaded ${name} (${fmtSize(bytes.byteLength)}). Click “Render Pages” to convert.`;
+  };
+  const drop=$('#piDrop'),fin=$('#piFile');
+  drop.addEventListener('click',()=>fin.click());
+  drop.addEventListener('dragover',e=>{e.preventDefault();drop.classList.add('over');});
+  drop.addEventListener('dragleave',()=>drop.classList.remove('over'));
+  drop.addEventListener('drop',async e=>{e.preventDefault();drop.classList.remove('over');const f=e.dataTransfer.files[0];if(f)loadBytes(new Uint8Array(await f.arrayBuffer()),f.name);});
+  fin.addEventListener('change',async()=>{const f=fin.files[0];if(f)loadBytes(new Uint8Array(await f.arrayBuffer()),f.name);});
+  $('#piQ').addEventListener('input',()=>{$('#piQLbl').textContent=$('#piQ').value+'%';});
+  $('#piSample').addEventListener('click',()=>loadBytes(makeSampleTwoPagePdf(),'sample-report.pdf'));
+  $('#piClear').addEventListener('click',()=>{
+    pdfBytes=null;rendered.forEach(r=>URL.revokeObjectURL(r.url));rendered=[];
+    $('#piGallery').innerHTML='';$('#piRender').disabled=true;$('#piZip').disabled=true;$('#piStatus').textContent='';$('#piErr').textContent='';$('#piProgWrap').hidden=true;
+  });
+  $('#piRender').addEventListener('click',async()=>{
+    if(!pdfBytes)return;
+    $('#piErr').textContent='';$('#piGallery').innerHTML='';$('#piZip').disabled=true;$('#piRender').disabled=true;
+    $('#piProgWrap').hidden=false;$('#piProg').style.width='5%';$('#piStatus').textContent='Loading PDF.js locally…';
+    rendered.forEach(r=>URL.revokeObjectURL(r.url));rendered=[];
+    try{
+      const lib=await ensurePdfJs();
+      const doc=await lib.getDocument({data:pdfBytes.slice()}).promise;
+      const pages=parsePageSelection($('#piRange').value,doc.numPages);
+      const fmt=$('#piFmt').value,ext=fmt==='image/jpeg'?'jpg':fmt==='image/webp'?'webp':'png';
+      const scale=Number($('#piScale').value)||2,qual=Number($('#piQ').value)/100;
+      for(let idx=0;idx<pages.length;idx++){
+        const pNum=pages[idx];
+        $('#piStatus').textContent=`Rendering page ${pNum} (${idx+1}/${pages.length})…`;
+        $('#piProg').style.width=Math.round(((idx)/pages.length)*100)+'%';
+        const page=await doc.getPage(pNum);
+        const vp=page.getViewport({scale});
+        const cv=document.createElement('canvas');cv.width=Math.round(vp.width);cv.height=Math.round(vp.height);
+        const ctx=cv.getContext('2d');
+        ctx.fillStyle='#ffffff';ctx.fillRect(0,0,cv.width,cv.height);
+        await page.render({canvasContext:ctx,viewport:vp}).promise;
+        const blob=await new Promise(res=>cv.toBlob(res,fmt,qual));
+        const url=URL.createObjectURL(blob);
+        const fname=`${pdfName}-page-${String(pNum).padStart(String(doc.numPages).length,'0')}.${ext}`;
+        rendered.push({name:fname,blob,url,w:cv.width,h:cv.height,page:pNum});
+        const card=document.createElement('div');card.className='thumb-card';
+        card.innerHTML=`<img src="${url}" alt="Page ${pNum}"><div class="thumb-meta"><strong>Page ${pNum}</strong><small>${cv.width}×${cv.height} · ${fmtSize(blob.size)}</small></div><button type="button" class="btn btn-sm" data-pdl="${idx}">⬇ Download</button>`;
+        card.querySelector('[data-pdl]').addEventListener('click',()=>download(fname,blob,fmt));
+        $('#piGallery').appendChild(card);
+      }
+      $('#piProg').style.width='100%';
+      $('#piStatus').textContent=`✓ Rendered ${rendered.length} page(s) locally`;
+      $('#piZip').disabled=!rendered.length;
+    }catch(e){$('#piErr').textContent=e.message;$('#piStatus').textContent='';}
+    finally{$('#piRender').disabled=!pdfBytes;}
+  });
+  $('#piZip').addEventListener('click',async()=>{
+    if(!rendered.length)return;
+    download(`${pdfName}-pages.zip`,await makeZip(rendered.map(r=>({name:r.name,blob:r.blob}))));
+  });
+};
+
+/* ---------- v0.6.0: ZIP Extractor & Creator (pure browser CompressionStream) ---------- */
+IMPL['zip-tool']=()=>{
+  let mode='extract',extEntries=[],queued=[],previewUrl=null;
+  box.innerHTML=`
+  <div class="tab-row">
+    <button type="button" class="btn primary btn-sm" data-ztab="extract">📂 Extract / Inspect ZIP</button>
+    <button type="button" class="btn btn-sm" data-ztab="create">📦 Create ZIP</button>
+  </div>
+  <div id="ztExtPane">
+    <div class="drop" id="ztExtDrop">Drop a <strong>.zip</strong>, <strong>.docx</strong>, <strong>.epub</strong>, or <strong>.xlsx</strong> file here<br><small>Inspect, preview text/images &amp; extract locally — zero uploads</small></div>
+    <input type="file" id="ztExtFile" accept=".zip,.docx,.epub,.xlsx,.jar,.whl,application/zip" hidden>
+    <div class="btns" style="margin:10px 0">
+      <button type="button" class="btn btn-sm" id="ztSampleZip">Load sample ZIP</button>
+      <input type="search" id="ztFilter" placeholder="Filter files…" style="max-width:220px;padding:7px 11px;font-size:14px">
+      <button type="button" class="btn btn-sm primary" id="ztRepack" disabled>📦 Re-pack filtered as ZIP</button>
+    </div>
+    <p id="ztExtStats" style="color:var(--muted);font-size:13.5px;margin:6px 0"></p>
+    <div class="zip-list" id="ztExtList"></div>
+    <div id="ztPreview" class="tool-box" style="margin-top:12px;padding:14px" hidden></div>
+  </div>
+  <div id="ztCrePane" hidden>
+    <div class="drop" id="ztCreDrop">Drop multiple files here to pack into a ZIP archive<br><small>Deflate compression via native browser CompressionStream — zero uploads</small></div>
+    <input type="file" id="ztCreFiles" multiple hidden>
+    <input type="file" id="ztCreDir" webkitdirectory multiple hidden>
+    <div class="btns" style="margin:10px 0">
+      <button type="button" class="btn btn-sm" id="ztAddDir">📁 Add Folder</button>
+      <button type="button" class="btn btn-sm" id="ztCreSample">Load sample files</button>
+      <button type="button" class="btn btn-sm" id="ztCreClear">Clear</button>
+    </div>
+    <div class="row" style="margin:10px 0">
+      <div><label class="lbl">Archive filename</label><input type="text" id="ztOutName" value="wandtools-archive.zip"></div>
+      <div class="narrow"><label class="lbl">Compression</label><select id="ztComp"><option value="deflate" selected>Deflate (smaller)</option><option value="store">Store (fastest)</option></select></div>
+    </div>
+    <div class="zip-list" id="ztCreList"></div>
+    <div class="btns" style="margin:12px 0">
+      <button type="button" class="btn primary" id="ztBuildBtn" disabled>📦 Build &amp; Download ZIP</button>
+    </div>
+    <p id="ztCreStats" style="color:var(--muted);font-size:13.5px"></p>
+  </div>
+  <p class="err" id="ztErr"></p>`;
+
+  const clearPreview=()=>{if(previewUrl){URL.revokeObjectURL(previewUrl);previewUrl=null;}$('#ztPreview').hidden=true;$('#ztPreview').innerHTML='';};
+  const renderExtList=()=>{
+    const q=$('#ztFilter').value.trim().toLowerCase();
+    const list=extEntries.filter(e=>!e.isDir&&(!q||e.name.toLowerCase().includes(q)));
+    $('#ztRepack').disabled=!list.length;
+    $('#ztExtList').innerHTML=list.length?list.map((e,i)=>`
+      <div class="zip-row">
+        <div style="min-width:0;flex:1">
+          <strong style="word-break:break-all;font-size:13.5px">${esc(e.name)}</strong>
+          ${e.unsafePath?' <span class="badge badge-warn">Unsafe path sanitized</span>':''}
+          ${e.encrypted?' <span class="badge badge-warn">Encrypted</span>':''}
+          <div style="color:var(--muted);font-size:12px">${e.method===8?'Deflate':'Store'} · ${fmtSize(e.compSize)} → ${fmtSize(e.uncompSize)}</div>
+        </div>
+        <div style="display:flex;gap:6px;flex-shrink:0">
+          <button type="button" class="btn btn-sm" data-zprev="${i}">Preview</button>
+          <button type="button" class="btn btn-sm primary" data-zdl="${i}">⬇</button>
+        </div>
+      </div>`).join(''):'<p style="color:var(--muted);font-size:13.5px;margin:8px 0">No files loaded yet.</p>';
+    $$('[data-zdl]').forEach(b=>b.addEventListener('click',async()=>{
+      const e=list[Number(b.dataset.zdl)];
+      try{
+        const bytes=await e.bytes();
+        download(e.safeName.split('/').pop()||'file',new Blob([bytes]));
+      }catch(err){$('#ztErr').textContent=err.message;}
+    }));
+    $$('[data-zprev]').forEach(b=>b.addEventListener('click',async()=>{
+      clearPreview();
+      const e=list[Number(b.dataset.zprev)];
+      try{
+        const bytes=await e.bytes();
+        const ext=(e.name.split('.').pop()||'').toLowerCase();
+        const pane=$('#ztPreview');pane.hidden=false;
+        if(['png','jpg','jpeg','webp','gif','svg','bmp'].includes(ext)){
+          const mime=ext==='svg'?'image/svg+xml':ext==='jpg'?'image/jpeg':'image/'+ext;
+          previewUrl=URL.createObjectURL(new Blob([bytes],{type:mime}));
+          pane.innerHTML=`<div class="demo-head"><strong>${esc(e.name)}</strong><span class="badge">${fmtSize(bytes.length)}</span></div><img src="${previewUrl}" class="preview-img" alt="${esc(e.name)}">`;
+        }else if(['txt','md','json','js','ts','css','html','xml','csv','yaml','yml','toml','ini','log','py','sh'].includes(ext)||bytes.length<32768){
+          const txt=new TextDecoder('utf-8',{fatal:false}).decode(bytes.subarray(0,20000));
+          pane.innerHTML=`<div class="demo-head"><strong>${esc(e.name)}</strong><span class="badge">${fmtSize(bytes.length)}</span></div><div class="out" style="margin-top:8px;max-height:260px;overflow:auto">${esc(txt)}${bytes.length>20000?'\n… (truncated preview)':''}</div>`;
+        }else{
+          pane.innerHTML=`<strong>${esc(e.name)}</strong><p style="color:var(--muted);margin:6px 0 0">Binary file (${fmtSize(bytes.length)}) — click ⬇ to download.</p>`;
+        }
+      }catch(err){$('#ztErr').textContent=err.message;}
+    }));
+  };
+  const openArchive=async(buf,name)=>{
+    $('#ztErr').textContent='';clearPreview();
+    try{
+      const arc=readZip(buf);
+      extEntries=arc.entries;
+      const filesOnly=arc.entries.filter(e=>!e.isDir).length;
+      const ratio=arc.totalUncomp>0?Math.round((1-arc.totalComp/arc.totalUncomp)*100):0;
+      $('#ztExtStats').textContent=`${name}: ${filesOnly} file(s) · Compressed ${fmtSize(arc.totalComp)} / Uncompressed ${fmtSize(arc.totalUncomp)} (${Math.max(0,ratio)}% saved)`;
+      renderExtList();
+    }catch(e){$('#ztErr').textContent=e.message;extEntries=[];renderExtList();}
+  };
+  const renderCreList=()=>{
+    $('#ztBuildBtn').disabled=!queued.length;
+    $('#ztCreList').innerHTML=queued.length?queued.map((q,i)=>`
+      <div class="zip-row">
+        <input type="text" data-qpath="${i}" value="${esc(q.path)}" style="flex:1;padding:6px 9px;font-size:13px">
+        <span style="color:var(--muted);font-size:12.5px;white-space:nowrap">${fmtSize(q.blob.size)}</span>
+        <button type="button" class="btn btn-sm" data-qrm="${i}" aria-label="Remove">✕</button>
+      </div>`).join(''):'<p style="color:var(--muted);font-size:13.5px;margin:8px 0">Queue is empty — drop files or add a folder above.</p>';
+    $$('[data-qpath]').forEach(inp=>inp.addEventListener('input',()=>{queued[Number(inp.dataset.qpath)].path=inp.value;}));
+    $$('[data-qrm]').forEach(b=>b.addEventListener('click',()=>{queued.splice(Number(b.dataset.qrm),1);renderCreList();}));
+  };
+  const makeSampleFiles=async()=>{
+    const enc=new TextEncoder();
+    const readme='# WandTools Sample Archive\n\nThis archive was generated and Deflate-compressed 100% locally in your browser.\n'.repeat(12);
+    const cfg=JSON.stringify({app:'WandTools',localOnly:true,features:['zip-extract','zip-create','deflate-raw']},null,2);
+    const cv=document.createElement('canvas');cv.width=160;cv.height=90;
+    const ctx=cv.getContext('2d');ctx.fillStyle='#14101f';ctx.fillRect(0,0,160,90);
+    ctx.fillStyle='#f5c542';ctx.font='bold 20px system-ui';ctx.fillText('WandTools',24,52);
+    const imgBlob=await new Promise(r=>cv.toBlob(r,'image/png'));
+    return [
+      {path:'docs/README.md',blob:new Blob([enc.encode(readme)],{type:'text/markdown'})},
+      {path:'config.json',blob:new Blob([enc.encode(cfg)],{type:'application/json'})},
+      {path:'assets/badge.png',blob:imgBlob}
+    ];
+  };
+  $$('[data-ztab]').forEach(b=>b.addEventListener('click',()=>{
+    mode=b.dataset.ztab;
+    $$('[data-ztab]').forEach(x=>x.classList.toggle('primary',x===b));
+    $('#ztExtPane').hidden=mode!=='extract';$('#ztCrePane').hidden=mode!=='create';$('#ztErr').textContent='';
+  }));
+  const ed=$('#ztExtDrop'),ef=$('#ztExtFile');
+  ed.addEventListener('click',()=>ef.click());
+  ed.addEventListener('dragover',e=>{e.preventDefault();ed.classList.add('over');});
+  ed.addEventListener('dragleave',()=>ed.classList.remove('over'));
+  ed.addEventListener('drop',async e=>{e.preventDefault();ed.classList.remove('over');const f=e.dataTransfer.files[0];if(f)openArchive(await f.arrayBuffer(),f.name);});
+  ef.addEventListener('change',async()=>{const f=ef.files[0];if(f)openArchive(await f.arrayBuffer(),f.name);});
+  $('#ztFilter').addEventListener('input',renderExtList);
+  $('#ztSampleZip').addEventListener('click',async()=>{
+    const items=await makeSampleFiles();
+    const blob=await makeZip(items.map(i=>({name:i.path,blob:i.blob})),{compress:true});
+    await openArchive(await blob.arrayBuffer(),'sample-wandtools.zip');
+  });
+  $('#ztRepack').addEventListener('click',async()=>{
+    const q=$('#ztFilter').value.trim().toLowerCase();
+    const list=extEntries.filter(e=>!e.isDir&&(!q||e.name.toLowerCase().includes(q)));
+    const packed=[];
+    for(const e of list)packed.push({name:e.safeName,bytes:await e.bytes()});
+    download('repacked-archive.zip',await makeZip(packed,{compress:true}));
+  });
+  const cd=$('#ztCreDrop'),cf=$('#ztCreFiles'),cdir=$('#ztCreDir');
+  cd.addEventListener('click',()=>cf.click());
+  cd.addEventListener('dragover',e=>{e.preventDefault();cd.classList.add('over');});
+  cd.addEventListener('dragleave',()=>cd.classList.remove('over'));
+  cd.addEventListener('drop',e=>{e.preventDefault();cd.classList.remove('over');for(const f of e.dataTransfer.files)queued.push({path:f.name,blob:f});renderCreList();});
+  cf.addEventListener('change',()=>{for(const f of cf.files)queued.push({path:f.name,blob:f});renderCreList();});
+  $('#ztAddDir').addEventListener('click',()=>cdir.click());
+  cdir.addEventListener('change',()=>{for(const f of cdir.files)queued.push({path:f.webkitRelativePath||f.name,blob:f});renderCreList();});
+  $('#ztCreSample').addEventListener('click',async()=>{queued=await makeSampleFiles();renderCreList();});
+  $('#ztCreClear').addEventListener('click',()=>{queued=[];renderCreList();$('#ztCreStats').textContent='';});
+  $('#ztBuildBtn').addEventListener('click',async()=>{
+    if(!queued.length)return;
+    $('#ztErr').textContent='';
+    const compress=$('#ztComp').value==='deflate';
+    const rawTotal=queued.reduce((a,q)=>a+q.blob.size,0);
+    const outBlob=await makeZip(queued.map(q=>({name:q.path,blob:q.blob})),{compress});
+    const outName=($('#ztOutName').value.trim()||'archive.zip').replace(/(?<!\.zip)$/i,'.zip');
+    const saved=rawTotal>0?Math.max(0,Math.round((1-outBlob.size/rawTotal)*100)):0;
+    $('#ztCreStats').textContent=`✓ Built ${outName}: ${fmtSize(outBlob.size)} (from ${fmtSize(rawTotal)}, ${saved}% saved, ${compress?'Deflate':'Store'})`;
+    download(outName,outBlob,'application/zip');
+  });
+};
+
+/* ---------- v0.6.0: Video to MP3 / Extract Audio (single-threaded FFmpeg.wasm GPL-2.0+) ---------- */
+IMPL['video-to-mp3']=()=>{
+  const CORE_VER='0.12.10';
+  const CORE_BASES=[
+    `https://cdn.jsdelivr.net/npm/@ffmpeg/core@${CORE_VER}/dist/umd`,
+    `https://unpkg.com/@ffmpeg/core@${CORE_VER}/dist/umd`
+  ];
+  const WORKER_CODE=`
+let core = null;
+self.onmessage = async (ev) => {
+  const m = ev.data;
+  try {
+    if (m.type === 'init') {
+      importScripts(m.coreURL);
+      core = await self.createFFmpegCore({
+        mainScriptUrlOrBlob: m.coreURL + '#' + btoa(JSON.stringify({ wasmURL: m.wasmURL }))
+      });
+      core.setLogger(({ message }) => self.postMessage({ type: 'log', message }));
+      core.setProgress(({ progress, time }) => self.postMessage({ type: 'progress', progress, time }));
+      self.postMessage({ type: 'ready' });
+    } else if (m.type === 'run') {
+      const { inName, outName, data, args } = m;
+      core.FS.writeFile(inName, new Uint8Array(data));
+      const ret = core.exec(...args);
+      core.reset();
+      if (ret !== 0) {
+        try { core.FS.unlink(inName); } catch {}
+        throw new Error('FFmpeg exited with code ' + ret);
+      }
+      const out = core.FS.readFile(outName);
+      try { core.FS.unlink(inName); } catch {}
+      try { core.FS.unlink(outName); } catch {}
+      const copy = out.slice();
+      self.postMessage({ type: 'done', buffer: copy.buffer }, [copy.buffer]);
+    }
+  } catch (err) {
+    self.postMessage({ type: 'error', error: err && err.message ? err.message : String(err) });
+  }
+};`;
+
+  let worker=null,coreBlobUrl=null,wasmBlobUrl=null,engineReady=false,srcFile=null,outBlobUrl=null;
+  let coreLoadMs=0,logLines=[];
+  const SOFT_LIMIT=150*1024*1024,HARD_LIMIT=500*1024*1024;
+
+  box.innerHTML=`
+  <div style="margin-bottom:10px"><span class="badge badge-safe">🔒 Single-threaded FFmpeg.wasm · Web Worker · Zero uploads</span></div>
+  <div class="drop" id="vmDrop">Drop a video or audio file (MP4, MOV, WebM, MKV, AVI…)<br><small>First run downloads the ~31 MB FFmpeg WASM core (~7 MB gzipped) from CDN and caches it in memory</small></div>
+  <input type="file" id="vmFile" accept="video/*,audio/*,.mp4,.mov,.webm,.mkv,.avi,.m4a,.wav,.ogg,.flac" hidden>
+  <div class="btns" style="margin:10px 0">
+    <button type="button" class="btn btn-sm" id="vmGenSample">🎬 Generate 2s Test Video</button>
+    <button type="button" class="btn btn-sm" id="vmReset">Cancel / Reset</button>
+  </div>
+  <div id="vmFileInfo" style="margin:8px 0"></div>
+  <div class="row" style="margin-top:8px">
+    <div><label class="lbl">Output Format</label><select id="vmFmt">
+      <option value="mp3" selected>MP3 (libmp3lame — universal)</option>
+      <option value="wav">WAV (Lossless PCM)</option>
+      <option value="m4a">M4A (AAC)</option>
+      <option value="ogg">OGG (Vorbis)</option>
+      <option value="copy">Copy Audio Stream (no re-encode, fastest)</option>
+    </select></div>
+    <div class="narrow" id="vmBrWrap"><label class="lbl">Bitrate</label><select id="vmBr"><option value="128k">128 kbps</option><option value="192k" selected>192 kbps</option><option value="256k">256 kbps</option><option value="320k">320 kbps</option></select></div>
+    <div class="narrow"><label class="lbl">Trim Start (optional)</label><input type="text" id="vmStart" placeholder="00:00"></div>
+    <div class="narrow"><label class="lbl">Trim End (optional)</label><input type="text" id="vmEnd" placeholder="00:10"></div>
+  </div>
+  <div class="btns" style="margin:12px 0">
+    <button type="button" class="btn primary" id="vmRun" disabled>🎵 Extract Audio</button>
+  </div>
+  <div class="prog-track" id="vmProgWrap" hidden><div class="prog-fill" id="vmProg"></div></div>
+  <p id="vmStatus" style="color:var(--muted);font-size:13.5px;margin:4px 0"></p>
+  <p class="err" id="vmErr"></p>
+  <div id="vmOutBox" class="tool-box" style="margin-top:12px;padding:14px" hidden></div>
+  <details style="margin-top:12px"><summary style="cursor:pointer;color:var(--muted);font-size:13px;font-weight:600">FFmpeg Engine Log</summary>
+    <div class="out" id="vmLog" style="margin-top:6px;max-height:180px;overflow:auto;font-size:12px"></div>
+  </details>
+  <p style="color:var(--muted);font-size:12.5px;margin-top:10px">Powered locally by single-threaded <code>@ffmpeg/core@${CORE_VER}</code> (<strong>GPL-2.0+</strong>) in an isolated Web Worker — no <code>SharedArrayBuffer</code> required. Recommended file limit: ≤150 MB for MP3 re-encoding (hard cap 500 MB to prevent browser tab OOM). Use “Copy Audio Stream” for large files.</p>`;
+
+  const addLog=line=>{logLines.push(line);if(logLines.length>120)logLines.shift();$('#vmLog').textContent=logLines.join('\n');};
+  const setFile=f=>{
+    if(!f)return;
+    $('#vmErr').textContent='';$('#vmOutBox').hidden=true;
+    if(f.size>HARD_LIMIT){
+      srcFile=null;$('#vmRun').disabled=true;
+      $('#vmFileInfo').innerHTML=`<div class="trust-banner"><strong>File too large (${fmtSize(f.size)})</strong><p>Single-threaded browser WASM has a 500 MB safety limit to avoid crashing the tab. Trim the video first or use a desktop FFmpeg binary.</p></div>`;
+      return;
+    }
+    srcFile=f;$('#vmRun').disabled=false;
+    const warn=f.size>SOFT_LIMIT?`<div class="trust-banner" style="margin-top:8px"><strong>Large file warning (${fmtSize(f.size)})</strong><p>Re-encoding over 150 MB can be slow in single-threaded WASM. Consider selecting <em>Copy Audio Stream</em> or setting a short Trim range.</p></div>`:'';
+    $('#vmFileInfo').innerHTML=`<span class="badge badge-safe">Selected: ${esc(f.name)} (${fmtSize(f.size)})</span>${warn}`;
+  };
+  const fetchWithProgress=async(url,label,onPct)=>{
+    const res=await fetch(url);
+    if(!res.ok)throw new Error(`HTTP ${res.status} loading ${url}`);
+    const total=Number(res.headers.get('content-length'))||0;
+    const reader=res.body.getReader();const chunks=[];let got=0;
+    for(;;){
+      const {done,value}=await reader.read();if(done)break;
+      chunks.push(value);got+=value.length;
+      if(total)onPct(Math.min(100,Math.round(got/total*100)),`${label} ${Math.round(got/total*100)}% (${fmtSize(got)}/${fmtSize(total)})`);
+      else onPct(50,`${label} ${fmtSize(got)}…`);
+    }
+    const merged=new Uint8Array(got);let pos=0;for(const c of chunks){merged.set(c,pos);pos+=c.length;}
+    return merged;
+  };
+  const ensureWorker=async()=>{
+    if(worker&&engineReady)return;
+    const t0=performance.now();
+    $('#vmProgWrap').hidden=false;$('#vmProg').style.width='2%';
+    if(!coreBlobUrl||!wasmBlobUrl){
+      let lastErr;
+      for(const base of CORE_BASES){
+        try{
+          const jsBytes=await fetchWithProgress(`${base}/ffmpeg-core.js`,'Loading FFmpeg JS',(p,m)=>{$('#vmStatus').textContent=m;});
+          const wasmBytes=await fetchWithProgress(`${base}/ffmpeg-core.wasm`,'Loading FFmpeg WASM',(p,m)=>{$('#vmProg').style.width=Math.round(5+p*0.65)+'%';$('#vmStatus').textContent=m;});
+          coreBlobUrl=URL.createObjectURL(new Blob([jsBytes],{type:'text/javascript'}));
+          wasmBlobUrl=URL.createObjectURL(new Blob([wasmBytes],{type:'application/wasm'}));
+          break;
+        }catch(e){lastErr=e;addLog('CDN fallback: '+e.message);}
+      }
+      if(!coreBlobUrl||!wasmBlobUrl)throw lastErr||new Error('Failed to load FFmpeg WASM core');
+    }
+    $('#vmStatus').textContent='Initializing FFmpeg Web Worker…';
+    if(worker){worker.terminate();worker=null;}
+    const wUrl=URL.createObjectURL(new Blob([WORKER_CODE],{type:'text/javascript'}));
+    worker=new Worker(wUrl);URL.revokeObjectURL(wUrl);
+    await new Promise((resolve,reject)=>{
+      const onMsg=ev=>{
+        const d=ev.data;
+        if(d.type==='ready'){engineReady=true;coreLoadMs=Math.round(performance.now()-t0);worker.removeEventListener('message',onMsg);resolve();}
+        else if(d.type==='error'){worker.removeEventListener('message',onMsg);reject(new Error(d.error));}
+        else if(d.type==='log')addLog(d.message);
+      };
+      worker.addEventListener('message',onMsg);
+      worker.onerror=e=>reject(new Error(e.message||'Worker init failed'));
+      worker.postMessage({type:'init',coreURL:coreBlobUrl,wasmURL:wasmBlobUrl});
+    });
+    $('#vmProg').style.width='72%';
+    addLog(`Engine ready in ${(coreLoadMs/1000).toFixed(2)}s`);
+  };
+  const drop=$('#vmDrop'),fin=$('#vmFile');
+  drop.addEventListener('click',()=>fin.click());
+  drop.addEventListener('dragover',e=>{e.preventDefault();drop.classList.add('over');});
+  drop.addEventListener('dragleave',()=>drop.classList.remove('over'));
+  drop.addEventListener('drop',e=>{e.preventDefault();drop.classList.remove('over');setFile(e.dataTransfer.files[0]);});
+  fin.addEventListener('change',()=>setFile(fin.files[0]));
+  $('#vmFmt').addEventListener('change',()=>{$('#vmBrWrap').hidden=['wav','copy'].includes($('#vmFmt').value);});
+  $('#vmReset').addEventListener('click',()=>{
+    if(worker){worker.terminate();worker=null;engineReady=false;}
+    $('#vmRun').disabled=!srcFile;$('#vmProgWrap').hidden=true;$('#vmStatus').textContent='Reset complete.';$('#vmErr').textContent='';
+  });
+  $('#vmGenSample').addEventListener('click',async()=>{
+    $('#vmErr').textContent='';$('#vmStatus').textContent='Generating 2s WebM test video with chime audio…';
+    try{
+      const cv=document.createElement('canvas');cv.width=320;cv.height=180;
+      const ctx=cv.getContext('2d');
+      const ac=new (window.AudioContext||window.webkitAudioContext)();
+      if(ac.state==='suspended')await ac.resume();
+      const dest=ac.createMediaStreamDestination();
+      const osc=ac.createOscillator(),gain=ac.createGain();
+      osc.type='sine';osc.frequency.setValueAtTime(440,ac.currentTime);osc.frequency.setValueAtTime(660,ac.currentTime+1);
+      gain.gain.setValueAtTime(0.18,ac.currentTime);
+      osc.connect(gain);gain.connect(dest);osc.start();
+      const stream=new MediaStream([...cv.captureStream(15).getVideoTracks(),...dest.stream.getAudioTracks()]);
+      const mime=['video/webm;codecs=vp8,opus','video/webm'].find(t=>typeof MediaRecorder!=='undefined'&&MediaRecorder.isTypeSupported(t))||'';
+      const rec=mime?new MediaRecorder(stream,{mimeType:mime}):new MediaRecorder(stream);
+      const chunks=[];rec.ondataavailable=e=>{if(e.data.size)chunks.push(e.data);};
+      const doneP=new Promise(r=>{rec.onstop=r;});
+      rec.start();
+      let f=0;const iv=setInterval(()=>{
+        ctx.fillStyle='#14101f';ctx.fillRect(0,0,320,180);
+        ctx.fillStyle='#a78bfa';ctx.fillRect(20+((f*8)%240),120,40,18);
+        ctx.fillStyle='#f5c542';ctx.font='bold 20px system-ui';ctx.fillText('WandTools Test Clip',58,76);
+        f++;
+      },66);
+      await new Promise(r=>setTimeout(r,2100));
+      clearInterval(iv);rec.stop();osc.stop();await doneP;ac.close();
+      const blob=new Blob(chunks,{type:'video/webm'});
+      setFile(new File([blob],'wandtools-test-2s.webm',{type:'video/webm'}));
+      $('#vmStatus').textContent=`✓ Generated 2s test video (${fmtSize(blob.size)}). Click “Extract Audio”.`;
+    }catch(e){$('#vmErr').textContent='Could not generate test clip: '+e.message;}
+  });
+  $('#vmRun').addEventListener('click',async()=>{
+    if(!srcFile)return;
+    $('#vmErr').textContent='';$('#vmOutBox').hidden=true;$('#vmRun').disabled=true;logLines=[];
+    const tRun=performance.now();
+    try{
+      await ensureWorker();
+      const fmt=$('#vmFmt').value,br=$('#vmBr').value;
+      const start=$('#vmStart').value.trim(),end=$('#vmEnd').value.trim();
+      const inExt=(srcFile.name.split('.').pop()||'mp4').replace(/[^a-z0-9]/gi,'')||'mp4';
+      const inName='input.'+inExt;
+      const ext=fmt==='copy'?'mka':fmt;
+      const outName='output.'+ext;
+      const args=['-i',inName];
+      if(start)args.push('-ss',start);
+      if(end)args.push('-to',end);
+      args.push('-vn');
+      if(fmt==='mp3')args.push('-acodec','libmp3lame','-b:a',br);
+      else if(fmt==='wav')args.push('-acodec','pcm_s16le','-ar','44100');
+      else if(fmt==='m4a')args.push('-acodec','aac','-b:a',br);
+      else if(fmt==='ogg')args.push('-acodec','libvorbis','-b:a',br);
+      else args.push('-acodec','copy');
+      args.push('-y',outName);
+      addLog('ffmpeg '+args.join(' '));
+      $('#vmStatus').textContent='Extracting audio locally…';
+      const tConv=performance.now();
+      const inBuf=await srcFile.arrayBuffer();
+      const outBuf=await new Promise((resolve,reject)=>{
+        const onMsg=ev=>{
+          const d=ev.data;
+          if(d.type==='log')addLog(d.message);
+          else if(d.type==='progress'&&Number.isFinite(d.progress)){
+            const pct=Math.max(0,Math.min(100,Math.round(d.progress*100)));
+            $('#vmProg').style.width=Math.round(72+pct*0.28)+'%';
+            $('#vmStatus').textContent=`Extracting audio… ${pct}%`;
+          }else if(d.type==='done'){worker.removeEventListener('message',onMsg);resolve(d.buffer);}
+          else if(d.type==='error'){worker.removeEventListener('message',onMsg);reject(new Error(d.error));}
+        };
+        worker.addEventListener('message',onMsg);
+        worker.postMessage({type:'run',inName,outName,data:inBuf,args},[inBuf]);
+      });
+      const convMs=Math.round(performance.now()-tConv);
+      const totalMs=Math.round(performance.now()-tRun);
+      const mimeMap={mp3:'audio/mpeg',wav:'audio/wav',m4a:'audio/mp4',ogg:'audio/ogg',copy:'audio/x-matroska'};
+      const blob=new Blob([outBuf],{type:mimeMap[fmt]||'application/octet-stream'});
+      if(outBlobUrl)URL.revokeObjectURL(outBlobUrl);
+      outBlobUrl=URL.createObjectURL(blob);
+      const baseName=srcFile.name.replace(/\.[^.]+$/,'');
+      const dlName=`${baseName}.${ext}`;
+      $('#vmProg').style.width='100%';
+      $('#vmStatus').textContent=`✓ Done in ${(convMs/1000).toFixed(2)}s (total ${(totalMs/1000).toFixed(2)}s, engine load ${(coreLoadMs/1000).toFixed(2)}s)`;
+      $('#vmOutBox').hidden=false;
+      $('#vmOutBox').innerHTML=`
+        <div class="demo-head" style="margin-bottom:8px"><strong>${esc(dlName)}</strong><span class="badge badge-safe">${fmtSize(blob.size)} · ${(convMs/1000).toFixed(2)}s</span></div>
+        <audio controls src="${outBlobUrl}" style="width:100%;margin:4px 0 10px"></audio>
+        <button type="button" class="btn primary" id="vmDlBtn">⬇ Download ${esc(dlName)}</button>`;
+      $('#vmDlBtn').addEventListener('click',()=>download(dlName,blob,blob.type));
+    }catch(e){$('#vmErr').textContent=e.message;$('#vmStatus').textContent='';}
+    finally{$('#vmRun').disabled=!srcFile;}
+  });
+};
 
 /* ---------- pipeline builder ---------- */
 IMPL['pipeline-builder']=()=>{

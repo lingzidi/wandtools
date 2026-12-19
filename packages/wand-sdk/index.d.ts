@@ -117,6 +117,12 @@ export interface WandSDK {
     inspectInvisible(str: string): Array<{ index: number; codepoint: string; name: string }>;
     stripInvisible(str: string): string;
     redactPii(str: string, opts?: Record<string, unknown>): { text: string; counts: Record<string, number>; total: number };
+    htmlToMarkdown(html: string, opts?: { stripBoilerplate?: boolean; stripLinks?: boolean; stripImages?: boolean }): string;
+    estimateTokens(text: string): {
+      chars: number; words: number; lines: number; bytes: number; cjkChars: number;
+      o200k: number; cl100k: number; claude: number; gemini: number;
+      segments: Array<{ text: string; tokens: number }>;
+    };
   };
   export: {
     toStandaloneHtml(manifest: WandManifest, sdkSource: string): string;

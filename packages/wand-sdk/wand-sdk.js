@@ -1045,6 +1045,269 @@ function redactPii(input, opts = {}) {
   return { text: s, counts, total };
 }
 
+/* ---------- 0k. HTML → Clean Markdown for LLMs (pure JS, zero deps) ---------- */
+function decodeHtmlEntities(str) {
+  const named = {
+    amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ',
+    mdash: '—', ndash: '–', hellip: '…', lsquo: '‘', rsquo: '’',
+    ldquo: '“', rdquo: '”', copy: '©', reg: '®', trade: '™', bull: '•',
+    middot: '·', times: '×', divide: '÷', laquo: '«', raquo: '»',
+  };
+  return String(str).replace(/&(#x[0-9a-fA-F]+|#\d+|[a-zA-Z]+);/g, (m, ent) => {
+    if (ent[0] === '#') {
+      const code = ent[1] === 'x' || ent[1] === 'X' ? parseInt(ent.slice(2), 16) : parseInt(ent.slice(1), 10);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : m;
+    }
+    const key = ent.toLowerCase();
+    return Object.prototype.hasOwnProperty.call(named, key) ? named[key] : m;
+  });
+}
+
+function htmlToMarkdown(html, opts = {}) {
+  const cfg = { stripBoilerplate: true, stripLinks: false, stripImages: false, ...opts };
+  let s = String(html ?? '').replace(/\r\n?/g, '\n');
+
+  // Remove HTML comments & non-content tags
+  s = s.replace(/<!--[\s\S]*?-->/g, '');
+  s = s.replace(/<(script|style|noscript|template|svg)\b[^>]*>[\s\S]*?<\/\1>/gi, '');
+
+  // If boilerplate stripping is enabled, prefer <main>/<article> context when stripping header/aside
+  if (cfg.stripBoilerplate) {
+    s = s.replace(/<(nav|footer)\b[^>]*>[\s\S]*?<\/\1>/gi, '');
+    if (/<(main|article)\b/i.test(s)) {
+      s = s.replace(/<(header|aside)\b[^>]*>[\s\S]*?<\/\1>/gi, '');
+    }
+  }
+
+  // Protect <pre> blocks with placeholders
+  const codeBlocks = [];
+  s = s.replace(/<pre\b[^>]*>([\s\S]*?)<\/pre>/gi, (_, inner) => {
+    let lang = '';
+    const codeMatch = inner.match(/<code\b([^>]*)>([\s\S]*?)<\/code>/i);
+    let body = inner;
+    if (codeMatch) {
+      const clsMatch = codeMatch[1].match(/(?:class|data-lang)=["'][^"']*(?:lang(?:uage)?-)?([a-zA-Z0-9_+#.-]+)[^"']*["']/i);
+      if (clsMatch) lang = clsMatch[1].toLowerCase().replace(/^language-/, '').replace(/^lang-/, '');
+      body = codeMatch[2];
+    }
+    body = decodeHtmlEntities(body.replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, '')).replace(/^\n+|\n+$/g, '');
+    const idx = codeBlocks.push(`\n\n\`\`\`${lang}\n${body}\n\`\`\`\n\n`) - 1;
+    return `\u0000CODEBLOCK_${idx}\u0000`;
+  });
+
+  // Inline code placeholders so tags/markdown chars inside stay literal
+  const inlineCodes = [];
+  s = s.replace(/<code\b[^>]*>([\s\S]*?)<\/code>/gi, (_, inner) => {
+    const clean = decodeHtmlEntities(inner.replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim();
+    if (!clean) return '';
+    const tick = clean.includes('`') ? '``' : '`';
+    const idx = inlineCodes.push(`${tick}${clean}${tick}`) - 1;
+    return `\u0000INLINECODE_${idx}\u0000`;
+  });
+
+  // Convert HTML tables to GFM pipe tables
+  s = s.replace(/<table\b[^>]*>([\s\S]*?)<\/table>/gi, (_, tableInner) => {
+    const rows = [];
+    const rowRe = /<tr\b[^>]*>([\s\S]*?)<\/tr>/gi;
+    let rm;
+    while ((rm = rowRe.exec(tableInner))) {
+      const cells = [];
+      const cellRe = /<(th|td)\b[^>]*>([\s\S]*?)<\/\1>/gi;
+      let cm;
+      while ((cm = cellRe.exec(rm[1]))) {
+        let cell = cm[2]
+          .replace(/<br\s*\/?>/gi, ' ')
+          .replace(/<(strong|b)\b[^>]*>([\s\S]*?)<\/\1>/gi, (_, _t, c) => `**${c.trim()}**`)
+          .replace(/<(em|i)\b[^>]*>([\s\S]*?)<\/\1>/gi, (_, _t, c) => `*${c.trim()}*`)
+          .replace(/<a\b[^>]*href=["']([^"']*)["'][^>]*>([\s\S]*?)<\/a>/gi, (_, href, txt) => {
+            const label = decodeHtmlEntities(txt.replace(/<[^>]+>/g, '')).trim() || href;
+            return cfg.stripLinks ? label : `[${label}](${href})`;
+          })
+          .replace(/<[^>]+>/g, '');
+        cell = decodeHtmlEntities(cell).replace(/\s+/g, ' ').replace(/\|/g, '\\|').trim();
+        cells.push(cell);
+      }
+      if (cells.length) rows.push(cells);
+    }
+    if (!rows.length) return '';
+    const cols = Math.max(...rows.map(r => r.length));
+    const pad = r => Array.from({ length: cols }, (_, i) => r[i] ?? '');
+    const head = `| ${pad(rows[0]).join(' | ')} |`;
+    const sep = `| ${Array(cols).fill('---').join(' | ')} |`;
+    const body = rows.slice(1).map(r => `| ${pad(r).join(' | ')} |`).join('\n');
+    return `\n\n${head}\n${sep}${body ? '\n' + body : ''}\n\n`;
+  });
+
+  // Images
+  s = s.replace(/<img\b([^>]*)\/?\s*>/gi, (_, attrs) => {
+    if (cfg.stripImages) return '';
+    const srcM = attrs.match(/\bsrc=["']([^"']*)["']/i);
+    const altM = attrs.match(/\balt=["']([^"']*)["']/i);
+    const src = srcM ? srcM[1].trim() : '';
+    const alt = altM ? decodeHtmlEntities(altM[1]).trim() : '';
+    return src ? `![${alt}](${src})` : '';
+  });
+
+  // Headings
+  s = s.replace(/<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1>/gi, (_, lvl, inner) => {
+    const clean = decodeHtmlEntities(inner.replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim();
+    return clean ? `\n\n${'#'.repeat(Number(lvl))} ${clean}\n\n` : '';
+  });
+
+  // Horizontal rules & line breaks
+  s = s.replace(/<hr\b[^>]*\/?>/gi, '\n\n---\n\n');
+  s = s.replace(/<br\s*\/?>/gi, '\n');
+
+  // Inline emphasis
+  s = s.replace(/<(strong|b)\b[^>]*>([\s\S]*?)<\/\1>/gi, (_, _t, c) => {
+    const t = c.trim();
+    return t ? `**${t}**` : '';
+  });
+  s = s.replace(/<(em|i)\b[^>]*>([\s\S]*?)<\/\1>/gi, (_, _t, c) => {
+    const t = c.trim();
+    return t ? `*${t}*` : '';
+  });
+  s = s.replace(/<(del|s|strike)\b[^>]*>([\s\S]*?)<\/\1>/gi, (_, _t, c) => {
+    const t = c.trim();
+    return t ? `~~${t}~~` : '';
+  });
+
+  // Links
+  s = s.replace(/<a\b[^>]*href=["']([^"']*)["'][^>]*>([\s\S]*?)<\/a>/gi, (_, href, inner) => {
+    const label = decodeHtmlEntities(inner.replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim();
+    const url = href.trim();
+    if (!label && !url) return '';
+    if (cfg.stripLinks || !url || /^javascript:/i.test(url)) return label || '';
+    return `[${label || url}](${url})`;
+  });
+
+  // Lists (handle nested ul/ol from innermost outward)
+  const convertLists = input => {
+    let cur = input;
+    let prev;
+    let guard = 0;
+    const listRe = /<(ul|ol)\b[^>]*>((?:(?!<(?:ul|ol)\b)[\s\S])*?)<\/\1>/gi;
+    do {
+      prev = cur;
+      cur = cur.replace(listRe, (_, tag, inner) => {
+        const isOrd = tag.toLowerCase() === 'ol';
+        let n = 1;
+        const items = [];
+        const liRe = /<li\b[^>]*>([\s\S]*?)<\/li>/gi;
+        let lm;
+        while ((lm = liRe.exec(inner))) {
+          const itemLines = lm[1]
+            .replace(/<\/?(p|div)\b[^>]*>/gi, '\n')
+            .replace(/<[^>]+>/g, '')
+            .split('\n')
+            .map(l => decodeHtmlEntities(l).trimEnd())
+            .filter((l, idx, arr) => l.trim() || (idx > 0 && idx < arr.length - 1));
+          if (!itemLines.length) continue;
+          const prefix = isOrd ? `${n++}. ` : '- ';
+          const indent = ' '.repeat(prefix.length);
+          const first = itemLines[0].trim();
+          const rest = itemLines.slice(1).map(l => (l.trim() ? indent + l : '')).filter(Boolean);
+          items.push(prefix + first + (rest.length ? '\n' + rest.join('\n') : ''));
+        }
+        return items.length ? `\n\n${items.join('\n')}\n\n` : '';
+      });
+    } while (cur !== prev && ++guard < 8);
+    return cur;
+  };
+  s = convertLists(s);
+
+  // Blockquotes
+  s = s.replace(/<blockquote\b[^>]*>([\s\S]*?)<\/blockquote>/gi, (_, inner) => {
+    const body = inner
+      .replace(/<\/?(p|div)\b[^>]*>/gi, '\n')
+      .replace(/<[^>]+>/g, '')
+      .split('\n')
+      .map(l => decodeHtmlEntities(l).trim())
+      .filter(Boolean)
+      .map(l => `> ${l}`)
+      .join('\n');
+    return body ? `\n\n${body}\n\n` : '';
+  });
+
+  // Paragraph / container breaks
+  s = s.replace(/<\/?(p|div|section|article|main|header|aside|figure|figcaption|tr|dd|dt|dl)\b[^>]*>/gi, '\n\n');
+  s = s.replace(/<[^>]+>/g, '');
+  s = decodeHtmlEntities(s);
+
+  // Restore inline code and fenced code blocks
+  s = s.replace(/\u0000INLINECODE_(\d+)\u0000/g, (_, i) => inlineCodes[Number(i)] ?? '');
+  s = s.replace(/\u0000CODEBLOCK_(\d+)\u0000/g, (_, i) => codeBlocks[Number(i)] ?? '');
+
+  // Clean whitespace
+  return s
+    .split('\n')
+    .map(l => l.replace(/[ \t]+$/g, ''))
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+/* ---------- 0l. Pure-JS LLM Token Estimator (BPE-inspired heuristic) ---------- */
+function estimateTokens(input) {
+  const text = String(input ?? '');
+  const chars = text.length;
+  const trimmed = text.trim();
+  const words = trimmed ? trimmed.split(/\s+/).length : 0;
+  const lines = text ? text.split('\n').length : 0;
+  const bytes = new TextEncoder().encode(text).length;
+
+  if (!text) {
+    return { chars: 0, words: 0, lines: 0, bytes: 0, cjkChars: 0, o200k: 0, cl100k: 0, claude: 0, gemini: 0, segments: [] };
+  }
+
+  const cjkRe = /[\u4e00-\u9fff\u3400-\u4dbf\u3040-\u30ff\uac00-\ud7af]/;
+  const pieceRe = /[\u4e00-\u9fff\u3400-\u4dbf\u3040-\u30ff\uac00-\ud7af]|[\uD800-\uDBFF][\uDC00-\uDFFF]| ?[A-Za-z]+|\d{1,3}|[^\sA-Za-z0-9\u4e00-\u9fff\u3400-\u4dbf\u3040-\u30ff\uac00-\ud7af\uD800-\uDFFF]+|\r?\n|[ \t]+/g;
+
+  let cjkChars = 0;
+  let nonCjkTokens = 0;
+  const segments = [];
+  let m;
+
+  while ((m = pieceRe.exec(text)) !== null) {
+    const raw = m[0];
+    let tok = 1;
+    if (cjkRe.test(raw)) {
+      cjkChars += raw.length;
+      tok = raw.length;
+    } else if (/^ ?[A-Za-z]+$/.test(raw)) {
+      const letters = raw.trim();
+      if (letters.length > 7) {
+        const parts = [];
+        for (let i = 0; i < raw.length; i += 5) parts.push(raw.slice(i, i + 5));
+        for (const p of parts) {
+          nonCjkTokens += 1;
+          if (segments.length < 1200) segments.push({ text: p, tokens: 1 });
+        }
+        continue;
+      }
+      nonCjkTokens += 1;
+    } else if (/^[ \t]+$/.test(raw)) {
+      tok = raw.length > 3 ? Math.ceil(raw.length / 4) : 1;
+      nonCjkTokens += raw.length > 3 ? Math.ceil(raw.length / 4) : 0.2;
+    } else if (raw === '\n' || raw === '\r\n') {
+      nonCjkTokens += 0.9;
+    } else if (/^[^\w\s]+$/.test(raw)) {
+      tok = raw.length > 2 ? Math.ceil(raw.length / 2) : 1;
+      nonCjkTokens += tok;
+    } else {
+      nonCjkTokens += 1;
+    }
+    if (segments.length < 1200) segments.push({ text: raw, tokens: tok });
+  }
+
+  const o200k = Math.max(1, Math.round(cjkChars * 1.15 + nonCjkTokens * 1.0));
+  const cl100k = Math.max(1, Math.round(cjkChars * 1.75 + nonCjkTokens * 1.05));
+  const claude = Math.max(1, Math.round(cjkChars * 1.45 + nonCjkTokens * 1.04));
+  const gemini = Math.max(1, Math.round(cjkChars * 1.10 + nonCjkTokens * 0.98));
+
+  return { chars, words, lines, bytes, cjkChars, o200k, cl100k, claude, gemini, segments };
+}
+
 /* ---------- 1. Standard Text Primitives ---------- */
 const TEXT_BLOCKS = {
   'trim':{name:'Trim lines',fn:t=>t.split('\n').map(l=>l.trim()).join('\n')},
@@ -1059,6 +1322,8 @@ const TEXT_BLOCKS = {
   'slug-lines':{name:'Slugify each line',fn:t=>t.split('\n').map(l=>l.normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff]+/g,'-').replace(/^-+|-+$/g,'')).join('\n')},
   'strip-invisible':{name:'Strip invisible/zero-width chars',fn:t=>stripInvisibleChars(t)},
   'redact-pii':{name:'Redact secrets & PII',param:{label:'label or mask',def:'label'},fn:(t,p)=>redactPii(t,{mode:String(p||'label').trim()==='mask'?'mask':'label'}).text},
+  'html-to-md':{name:'HTML → Markdown (LLM clean)',fn:t=>htmlToMarkdown(t)},
+  'token-count':{name:'Estimate LLM tokens (JSON)',outputType:'json',fn:t=>{const r=estimateTokens(t);return {chars:r.chars,words:r.words,o200k:r.o200k,cl100k:r.cl100k,claude:r.claude,gemini:r.gemini};}},
   'base64-enc':{name:'Base64 encode',fn:t=>b64enc(t)},
   'base64-dec':{name:'Base64 decode',fn:t=>b64dec(t)},
   'gzip-b64':{name:'Gzip → Base64',async:true,fn:t=>gzipToBase64(t)},
@@ -1379,7 +1644,9 @@ async function runPipeline(chain, inputEnvelope, opts = {}) {
       const block = TEXT_BLOCKS[step.id];
       if (!block) throw new Error('Unknown text block: ' + step.id);
       const out = await block.fn(textEnv.data, step.param || '');
-      env = block.outputType === 'image' ? createEnvelope('image', out, env.meta) : createEnvelope('text', out, env.meta);
+      env = block.outputType === 'image' ? createEnvelope('image', out, env.meta)
+        : block.outputType === 'json' ? createEnvelope('json', out, env.meta)
+        : createEnvelope('text', out, env.meta);
     }
   }
   return env;
@@ -1542,7 +1809,7 @@ const wand = {
   codegen: { fromJson: generateTypesFromJson },
   sql: { format: formatSql, minify: minifySql },
   x509: { parsePem: parseX509Pem },
-  text: { inspectInvisible: inspectInvisibleChars, stripInvisible: stripInvisibleChars, redactPii },
+  text: { inspectInvisible: inspectInvisibleChars, stripInvisible: stripInvisibleChars, redactPii, htmlToMarkdown, estimateTokens },
   export: { toStandaloneHtml },
   util: { b64enc, b64dec, toBase64Url, fromBase64Url },
   sandbox: {
