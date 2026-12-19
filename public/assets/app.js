@@ -3236,11 +3236,11 @@ self.onmessage = async (ev) => {
   <div id="vmFileInfo" style="margin:8px 0"></div>
   <div class="row" style="margin-top:8px">
     <div><label class="lbl">Output Format</label><select id="vmFmt">
-      <option value="mp3" selected>MP3 (libmp3lame — universal)</option>
-      <option value="wav">WAV (Lossless PCM)</option>
+      <option value="mp3" selected>MP3 (libmp3lame)</option>
+      <option value="wav">WAV (Lossless)</option>
       <option value="m4a">M4A (AAC)</option>
       <option value="ogg">OGG (Vorbis)</option>
-      <option value="copy">Copy Audio Stream (no re-encode, fastest)</option>
+      <option value="copy">Copy Audio (fastest)</option>
     </select></div>
     <div class="narrow" id="vmBrWrap"><label class="lbl">Bitrate</label><select id="vmBr"><option value="128k">128 kbps</option><option value="192k" selected>192 kbps</option><option value="256k">256 kbps</option><option value="320k">320 kbps</option></select></div>
     <div class="narrow"><label class="lbl">Trim Start (optional)</label><input type="text" id="vmStart" placeholder="00:00"></div>
