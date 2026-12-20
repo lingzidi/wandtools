@@ -1808,6 +1808,33 @@ function makeSampleTwoPagePdf(){
   out+=`trailer\n<< /Size ${objs.length+1} /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF`;
   return enc.encode(out);
 }
+const PDF_LIB_CDNS=['https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js','https://unpkg.com/pdf-lib@1.17.1/dist/pdf-lib.min.js'];
+const ensurePdfLib=()=>loadExternalScript(PDF_LIB_CDNS,()=>window.PDFLib);
+function makePdfFromStreams(pageStreams,w=612,h=842){
+  const enc=new TextEncoder();
+  const kids=pageStreams.map((_,i)=>`${3+i} 0 R`).join(' ');
+  const fontObjNum=3+pageStreams.length*2;
+  const objs=[
+    '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj',
+    `2 0 obj\n<< /Type /Pages /Kids [${kids}] /Count ${pageStreams.length} >>\nendobj`,
+  ];
+  for(let i=0;i<pageStreams.length;i++){
+    const pNum=3+i,cNum=3+pageStreams.length+i;
+    objs.push(`${pNum} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${w} ${h}] /Resources << /Font << /F1 ${fontObjNum} 0 R >> >> /Contents ${cNum} 0 R >>\nendobj`);
+  }
+  for(let i=0;i<pageStreams.length;i++){
+    const cNum=3+pageStreams.length+i,st=pageStreams[i];
+    objs.push(`${cNum} 0 obj\n<< /Length ${st.length} >>\nstream\n${st}\nendstream\nendobj`);
+  }
+  objs.push(`${fontObjNum} 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj`);
+  let out='%PDF-1.4\n';const offs=[0];
+  for(const o of objs){offs.push(out.length);out+=o+'\n';}
+  const xref=out.length;
+  out+=`xref\n0 ${objs.length+1}\n0000000000 65535 f \n`;
+  for(let i=1;i<offs.length;i++)out+=String(offs[i]).padStart(10,'0')+' 00000 n \n';
+  out+=`trailer\n<< /Size ${objs.length+1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`;
+  return enc.encode(out);
+}
 IMPL['image-format-converter']=()=>{
   box.innerHTML=`<div class="drop" id="drop" tabindex="0">Drop images here, or click to choose (multiple OK)<br>
   <small>PNG · JPG · WebP · GIF · BMP · SVG in — processed locally, never uploaded</small></div>
@@ -2108,8 +2135,6 @@ IMPL['image-resizer-cropper']=()=>{
 
 /* ---------- v0.5.0: PDF Merge & Split (lazy-loaded pdf-lib MIT) ---------- */
 IMPL['pdf-merge-split']=()=>{
-  const PDF_CDNS=['https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js','https://unpkg.com/pdf-lib@1.17.1/dist/pdf-lib.min.js'];
-  const ensurePdfLib=()=>loadExternalScript(PDF_CDNS,()=>window.PDFLib);
   function parsePageRanges(expr,total){
     const raw=String(expr||'').trim().toLowerCase();
     if(!raw||raw==='all')return Array.from({length:total},(_,i)=>i);
@@ -3420,6 +3445,1004 @@ self.onmessage = async (ev) => {
       $('#vmDlBtn').addEventListener('click',()=>download(dlName,blob,blob.type));
     }catch(e){$('#vmErr').textContent=e.message;$('#vmStatus').textContent='';}
     finally{$('#vmRun').disabled=!srcFile;}
+  });
+};
+
+/* ---------- v0.7.0: Sign PDF & Watermark (pdf-lib MIT + PDF.js Apache-2.0) ---------- */
+IMPL['pdf-sign-watermark']=()=>{
+  let pdfBytes=null,pdfName='document',pdfDocJs=null,numPages=0,previewPage=1;
+  let sigMode='draw',sigUploadedUrl=null,sigDrawn=false;
+  let pos={x:0.62,y:0.78,w:0.24};
+  let dragSig=false;
+
+  const today=new Date().toISOString().slice(0,10);
+  box.innerHTML=`
+  <div style="margin-bottom:10px"><span class="badge badge-safe">🔒 Local pdf-lib + PDF.js · Contracts never leave your browser</span></div>
+  <div class="drop" id="swDrop">Drop a PDF contract or document here, or click to browse<br><small>Draw or type a signature &amp; stamp English / Chinese watermarks locally</small></div>
+  <input type="file" id="swFile" accept="application/pdf,.pdf" hidden>
+  <div class="btns" style="margin:10px 0">
+    <button type="button" class="btn btn-sm" id="swSample">Load sample contract PDF</button>
+  </div>
+
+  <div class="row" style="margin-top:10px;align-items:start">
+    <div class="tool-box" style="padding:14px">
+      <label style="display:flex;gap:8px;align-items:center;cursor:pointer;font-weight:750;margin-bottom:8px">
+        <input type="checkbox" id="swSigOn" checked> ✍ Signature
+      </label>
+      <div class="tab-row" style="margin-bottom:8px">
+        <button type="button" class="btn btn-sm primary" data-smode="draw">Draw</button>
+        <button type="button" class="btn btn-sm" data-smode="type">Type</button>
+        <button type="button" class="btn btn-sm" data-smode="upload">Upload PNG</button>
+      </div>
+      <div id="swDrawPane">
+        <canvas id="swPad" class="sig-pad" width="380" height="120"></canvas>
+        <div class="btns" style="margin:6px 0">
+          <select id="swInk" style="max-width:120px"><option value="#111827">Black ink</option><option value="#1e3a8a">Navy blue</option><option value="#991b1b">Dark red</option></select>
+          <button type="button" class="btn btn-sm" id="swClearPad">Clear</button>
+        </div>
+      </div>
+      <div id="swTypePane" hidden>
+        <input type="text" id="swSigText" placeholder="e.g. John Chan" value="">
+        <select id="swSigFont" style="margin-top:6px">
+          <option value="italic 42px Georgia, 'Times New Roman', serif">Classic Serif Italic</option>
+          <option value="44px 'Brush Script MT', 'Segoe Script', cursive">Cursive Script</option>
+          <option value="700 34px system-ui, sans-serif">Clean Sans</option>
+        </select>
+      </div>
+      <div id="swUploadPane" hidden>
+        <input type="file" id="swSigImg" accept="image/png,image/jpeg,image/webp">
+      </div>
+      <div class="row" style="margin-top:8px;align-items:center">
+        <label style="display:flex;gap:6px;align-items:center;cursor:pointer;font-size:13.5px"><input type="checkbox" id="swDateOn" checked> Date stamp</label>
+        <input type="text" id="swDateTxt" value="${today}" style="max-width:140px;padding:6px 9px;font-size:13px">
+      </div>
+      <div class="row" style="margin-top:8px">
+        <div class="narrow"><label class="lbl">Apply to</label><select id="swSigPages"><option value="current">Current preview page</option><option value="last">Last page</option><option value="all">All pages</option></select></div>
+        <div class="narrow"><label class="lbl">Width: <span id="swWLbl">24%</span></label><input type="range" id="swSigW" min="10" max="50" value="24"></div>
+      </div>
+    </div>
+
+    <div class="tool-box" style="padding:14px">
+      <label style="display:flex;gap:8px;align-items:center;cursor:pointer;font-weight:750;margin-bottom:8px">
+        <input type="checkbox" id="swWmOn" checked> 💧 Watermark (EN / 中文)
+      </label>
+      <input type="text" id="swWmText" value="CONFIDENTIAL · DO NOT DISTRIBUTE" placeholder="Watermark text">
+      <div class="pill-row" style="margin:6px 0">
+        <button type="button" class="btn btn-sm" data-wmp="CONFIDENTIAL">CONFIDENTIAL</button>
+        <button type="button" class="btn btn-sm" data-wmp="DRAFT">DRAFT</button>
+        <button type="button" class="btn btn-sm" data-wmp="FOR REFERENCE ONLY">REFERENCE</button>
+        <button type="button" class="btn btn-sm" data-wmp="僅供複印使用">僅供複印使用</button>
+      </div>
+      <div class="row" style="margin-top:6px">
+        <div class="narrow"><label class="lbl">Layout</label><select id="swWmMode"><option value="tile">Tiled Grid</option><option value="center">Center Diagonal</option></select></div>
+        <div class="narrow"><label class="lbl">Color</label><select id="swWmColor"><option value="#6b7280">Gray</option><option value="#dc2626">Red</option><option value="#1d4ed8">Blue</option></select></div>
+      </div>
+      <div class="row" style="margin-top:6px">
+        <div class="narrow"><label class="lbl">Opacity: <span id="swOpLbl">18%</span></label><input type="range" id="swWmOp" min="5" max="60" value="18"></div>
+        <div class="narrow"><label class="lbl">Angle: <span id="swAngLbl">-35°</span></label><input type="range" id="swWmAng" min="-55" max="55" value="-35"></div>
+      </div>
+      <div style="margin-top:6px"><label class="lbl">Watermark Pages</label><input type="text" id="swWmPages" value="all" placeholder="all or 1-2, 4"></div>
+    </div>
+  </div>
+
+  <div id="swPreviewWrap" hidden style="margin-top:14px">
+    <div class="demo-head" style="margin-bottom:8px">
+      <strong style="font-size:14px">Live Preview (drag signature box to reposition)</strong>
+      <div style="display:flex;gap:6px;align-items:center">
+        <button type="button" class="btn btn-sm" id="swPrevPg">‹</button>
+        <span id="swPgLbl" style="font-size:13px;color:var(--muted)">Page 1 / 1</span>
+        <button type="button" class="btn btn-sm" id="swNextPg">›</button>
+      </div>
+    </div>
+    <div style="text-align:center">
+      <div class="sig-stage" id="swStage">
+        <canvas id="swPreview"></canvas>
+      </div>
+    </div>
+  </div>
+
+  <div class="btns" style="margin-top:14px">
+    <button type="button" class="btn primary" id="swExport" disabled>⬇ Download Signed &amp; Watermarked PDF</button>
+  </div>
+  <p id="swStatus" style="color:var(--muted);font-size:13.5px;margin:4px 0"></p>
+  <p class="err" id="swErr"></p>`;
+
+  // Signature drawing pad
+  const pad=$('#swPad'),pCtx=pad.getContext('2d');
+  let drawing=false,lastPt=null;
+  const padPt=e=>{const r=pad.getBoundingClientRect();return{x:(e.clientX-r.left)*(pad.width/r.width),y:(e.clientY-r.top)*(pad.height/r.height)};};
+  pad.addEventListener('pointerdown',e=>{drawing=true;pad.setPointerCapture(e.pointerId);lastPt=padPt(e);});
+  pad.addEventListener('pointermove',e=>{
+    if(!drawing)return;
+    const pt=padPt(e);pCtx.strokeStyle=$('#swInk').value;pCtx.lineWidth=3;pCtx.lineCap='round';pCtx.lineJoin='round';
+    pCtx.beginPath();pCtx.moveTo(lastPt.x,lastPt.y);pCtx.lineTo(pt.x,pt.y);pCtx.stroke();
+    lastPt=pt;sigDrawn=true;drawOverlay();
+  });
+  pad.addEventListener('pointerup',()=>{drawing=false;lastPt=null;});
+  $('#swClearPad').addEventListener('click',()=>{pCtx.clearRect(0,0,pad.width,pad.height);sigDrawn=false;drawOverlay();});
+
+  const buildSignatureCanvas=()=>{
+    if(!$('#swSigOn').checked)return null;
+    const dateTxt=$('#swDateOn').checked?$('#swDateTxt').value.trim():'';
+    const cv=document.createElement('canvas');cv.width=420;cv.height=dateTxt?165:130;
+    const ctx=cv.getContext('2d');
+    let hasInk=false;
+    if(sigMode==='draw'&&sigDrawn){
+      ctx.drawImage(pad,20,5,380,120);hasInk=true;
+    }else if(sigMode==='type'){
+      const t=$('#swSigText').value.trim();
+      if(t){ctx.font=$('#swSigFont').value;ctx.fillStyle=$('#swInk').value;ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(t,210,66);hasInk=true;}
+    }else if(sigMode==='upload'&&sigUploadedUrl){
+      const img=$('#swUploadPreview');
+      if(img&&img.complete&&img.naturalWidth){
+        const r=Math.min(380/img.naturalWidth,115/img.naturalHeight);
+        const w=img.naturalWidth*r,h=img.naturalHeight*r;
+        ctx.drawImage(img,(420-w)/2,(125-h)/2,w,h);hasInk=true;
+      }
+    }
+    if(!hasInk)return null;
+    if(dateTxt){
+      ctx.font='600 18px ui-monospace, monospace';ctx.fillStyle='#374151';ctx.textAlign='center';ctx.textBaseline='middle';
+      ctx.fillText(dateTxt,210,145);
+    }
+    return cv;
+  };
+  const buildWatermarkCanvas=(wPx,hPx)=>{
+    const txt=$('#swWmText').value.trim();
+    if(!$('#swWmOn').checked||!txt)return null;
+    const cv=document.createElement('canvas');cv.width=wPx;cv.height=hPx;
+    const ctx=cv.getContext('2d');
+    ctx.globalAlpha=Math.max(0.05,Math.min(0.6,Number($('#swWmOp').value)/100));
+    ctx.fillStyle=$('#swWmColor').value;
+    const ang=(Number($('#swWmAng').value)||0)*Math.PI/180;
+    const isTile=$('#swWmMode').value==='tile';
+    const fs=Math.round(Math.max(14,wPx*(isTile?0.032:0.055)));
+    ctx.font=`700 ${fs}px system-ui, -apple-system, "PingFang HK", "Microsoft JhengHei", sans-serif`;
+    ctx.textAlign='center';ctx.textBaseline='middle';
+    if(isTile){
+      const stepX=Math.max(fs*8,ctx.measureText(txt).width+fs*2.4);
+      const stepY=fs*5.2;
+      ctx.translate(wPx/2,hPx/2);ctx.rotate(ang);
+      const span=Math.hypot(wPx,hPx);
+      for(let y=-span;y<=span;y+=stepY){
+        for(let x=-span;x<=span;x+=stepX)ctx.fillText(txt,x,y);
+      }
+    }else{
+      ctx.translate(wPx/2,hPx/2);ctx.rotate(ang);ctx.fillText(txt,0,0);
+    }
+    return cv;
+  };
+
+  let basePageImg=null;
+  const drawOverlay=()=>{
+    const cv=$('#swPreview');if(!basePageImg)return;
+    const ctx=cv.getContext('2d');
+    ctx.clearRect(0,0,cv.width,cv.height);
+    ctx.drawImage(basePageImg,0,0,cv.width,cv.height);
+    const wmCv=buildWatermarkCanvas(cv.width,cv.height);
+    if(wmCv)ctx.drawImage(wmCv,0,0);
+    const sigCv=buildSignatureCanvas();
+    if(sigCv){
+      const sw=cv.width*pos.w,sh=sw*(sigCv.height/sigCv.width);
+      const sx=Math.max(0,Math.min(cv.width-sw,pos.x*cv.width));
+      const sy=Math.max(0,Math.min(cv.height-sh,pos.y*cv.height));
+      pos.x=sx/cv.width;pos.y=sy/cv.height;
+      ctx.drawImage(sigCv,sx,sy,sw,sh);
+      ctx.save();ctx.strokeStyle='#f5c542';ctx.setLineDash([5,4]);ctx.lineWidth=2;ctx.strokeRect(sx,sy,sw,sh);ctx.restore();
+    }
+  };
+  const renderPreviewPage=async pNum=>{
+    if(!pdfDocJs)return;
+    previewPage=Math.max(1,Math.min(numPages,pNum));
+    $('#swPgLbl').textContent=`Page ${previewPage} / ${numPages}`;
+    const page=await pdfDocJs.getPage(previewPage);
+    const vp=page.getViewport({scale:1});
+    const maxW=Math.min(640,Math.max(300,box.clientWidth-60));
+    const scale=maxW/vp.width;
+    const svp=page.getViewport({scale});
+    const off=document.createElement('canvas');off.width=Math.round(svp.width);off.height=Math.round(svp.height);
+    const oCtx=off.getContext('2d');oCtx.fillStyle='#fff';oCtx.fillRect(0,0,off.width,off.height);
+    await page.render({canvasContext:oCtx,viewport:svp}).promise;
+    basePageImg=off;
+    const cv=$('#swPreview');cv.width=off.width;cv.height=off.height;
+    drawOverlay();
+  };
+  const loadPdf=async(bytes,name)=>{
+    $('#swErr').textContent='';$('#swStatus').textContent='Loading PDF.js preview…';
+    try{
+      pdfBytes=bytes;pdfName=(name||'document').replace(/\.pdf$/i,'');
+      const lib=await ensurePdfJs();
+      pdfDocJs=await lib.getDocument({data:bytes.slice()}).promise;
+      numPages=pdfDocJs.numPages;previewPage=1;
+      $('#swPreviewWrap').hidden=false;$('#swExport').disabled=false;
+      await renderPreviewPage(1);
+      $('#swStatus').textContent=`✓ Loaded ${name} (${numPages} page(s), ${fmtSize(bytes.byteLength)})`;
+    }catch(e){$('#swErr').textContent=e.message;$('#swStatus').textContent='';}
+  };
+
+  // Drag signature directly on PDF preview canvas
+  const pcv=$('#swPreview');
+  pcv.addEventListener('pointerdown',e=>{if(!basePageImg)return;dragSig=true;pcv.setPointerCapture(e.pointerId);moveSigTo(e);});
+  pcv.addEventListener('pointermove',e=>{if(dragSig)moveSigTo(e);});
+  pcv.addEventListener('pointerup',()=>{dragSig=false;});
+  const moveSigTo=e=>{
+    const r=pcv.getBoundingClientRect();
+    pos.x=Math.max(0,Math.min(1-pos.w,(e.clientX-r.left)/r.width-pos.w/2));
+    pos.y=Math.max(0,Math.min(0.92,(e.clientY-r.top)/r.height-0.04));
+    drawOverlay();
+  };
+
+  const drop=$('#swDrop'),fin=$('#swFile');
+  drop.addEventListener('click',()=>fin.click());
+  drop.addEventListener('dragover',e=>{e.preventDefault();drop.classList.add('over');});
+  drop.addEventListener('dragleave',()=>drop.classList.remove('over'));
+  drop.addEventListener('drop',async e=>{e.preventDefault();drop.classList.remove('over');const f=e.dataTransfer.files[0];if(f)loadPdf(new Uint8Array(await f.arrayBuffer()),f.name);});
+  fin.addEventListener('change',async()=>{const f=fin.files[0];if(f)loadPdf(new Uint8Array(await f.arrayBuffer()),f.name);});
+  $('#swSample').addEventListener('click',()=>loadPdf(makeSampleTwoPagePdf(),'sample-contract.pdf'));
+  $('#swPrevPg').addEventListener('click',()=>renderPreviewPage(previewPage-1));
+  $('#swNextPg').addEventListener('click',()=>renderPreviewPage(previewPage+1));
+  $$('[data-smode]').forEach(b=>b.addEventListener('click',()=>{
+    sigMode=b.dataset.smode;
+    $$('[data-smode]').forEach(x=>x.classList.toggle('primary',x===b));
+    $('#swDrawPane').hidden=sigMode!=='draw';$('#swTypePane').hidden=sigMode!=='type';$('#swUploadPane').hidden=sigMode!=='upload';
+    drawOverlay();
+  }));
+  $('#swSigImg').addEventListener('change',e=>{
+    const f=e.target.files[0];if(!f)return;
+    if(sigUploadedUrl)URL.revokeObjectURL(sigUploadedUrl);
+    sigUploadedUrl=URL.createObjectURL(f);
+    let img=$('#swUploadPreview');
+    if(!img){img=document.createElement('img');img.id='swUploadPreview';img.hidden=true;box.appendChild(img);}
+    img.onload=drawOverlay;img.src=sigUploadedUrl;
+  });
+  $$('[data-wmp]').forEach(b=>b.addEventListener('click',()=>{$('#swWmText').value=b.dataset.wmp;drawOverlay();}));
+  ['swSigOn','swSigText','swSigFont','swInk','swDateOn','swDateTxt','swSigW','swWmOn','swWmText','swWmMode','swWmColor','swWmOp','swWmAng'].forEach(id=>{
+    $('#'+id).addEventListener('input',()=>{
+      $('#swWLbl').textContent=$('#swSigW').value+'%';pos.w=Number($('#swSigW').value)/100;
+      $('#swOpLbl').textContent=$('#swWmOp').value+'%';
+      $('#swAngLbl').textContent=$('#swWmAng').value+'°';
+      drawOverlay();
+    });
+  });
+
+  $('#swExport').addEventListener('click',async()=>{
+    if(!pdfBytes)return;
+    $('#swErr').textContent='';$('#swStatus').textContent='Loading pdf-lib & embedding signature/watermark…';$('#swExport').disabled=true;
+    try{
+      const {PDFDocument}=await ensurePdfLib();
+      const doc=await PDFDocument.load(pdfBytes);
+      const pages=doc.getPages();
+      const wmPages=new Set($('#swWmOn').checked?parsePageSelection($('#swWmPages').value,pages.length):[]);
+      const sigCv=buildSignatureCanvas();
+      let sigPng=null;
+      if(sigCv){
+        const b=await new Promise(r=>sigCv.toBlob(r,'image/png'));
+        sigPng=await doc.embedPng(await b.arrayBuffer());
+      }
+      const sigTarget=$('#swSigPages').value;
+      const sigSet=new Set(sigTarget==='all'?pages.map((_,i)=>i+1):sigTarget==='last'?[pages.length]:[previewPage]);
+      const wmPngCache={};
+      for(let i=0;i<pages.length;i++){
+        const page=pages[i],pNum=i+1;
+        const {width,height}=page.getSize();
+        if(wmPages.has(pNum)&&$('#swWmText').value.trim()){
+          const key=`${Math.round(width)}x${Math.round(height)}`;
+          if(!wmPngCache[key]){
+            const wc=buildWatermarkCanvas(Math.min(1600,Math.round(width*2)),Math.min(2200,Math.round(height*2)));
+            const wb=await new Promise(r=>wc.toBlob(r,'image/png'));
+            wmPngCache[key]=await doc.embedPng(await wb.arrayBuffer());
+          }
+          page.drawImage(wmPngCache[key],{x:0,y:0,width,height});
+        }
+        if(sigPng&&sigSet.has(pNum)){
+          const sw=width*pos.w,sh=sw*(sigCv.height/sigCv.width);
+          const x=Math.max(0,Math.min(width-sw,pos.x*width));
+          const y=Math.max(0,Math.min(height-sh,height-pos.y*height-sh));
+          page.drawImage(sigPng,{x,y,width:sw,height:sh});
+        }
+      }
+      const outBytes=await doc.save();
+      const outName=`${pdfName}-signed.pdf`;
+      download(outName,new Blob([outBytes],{type:'application/pdf'}),'application/pdf');
+      $('#swStatus').textContent=`✓ Exported ${outName} (${fmtSize(outBytes.byteLength)}, ${pages.length} page(s)) locally`;
+    }catch(e){$('#swErr').textContent=e.message;$('#swStatus').textContent='';}
+    finally{$('#swExport').disabled=!pdfBytes;}
+  });
+};
+
+/* ---------- v0.7.0: Images to PDF (pdf-lib MIT) ---------- */
+IMPL['images-to-pdf']=()=>{
+  let items=[]; // {id,name,blob,url,w,h,rot}
+  let seq=0;
+  box.innerHTML=`
+  <div style="margin-bottom:10px"><span class="badge badge-safe">🔒 Local pdf-lib (MIT) · Zero uploads</span></div>
+  <div class="drop" id="ipDrop">Drop PNG, JPEG, WebP, or BMP images here, or click to select<br><small>Reorder, rotate, and pack into a single A4, Letter, or fit-to-image PDF</small></div>
+  <input type="file" id="ipFile" accept="image/*" multiple hidden>
+  <div class="btns" style="margin:10px 0">
+    <button type="button" class="btn btn-sm" id="ipSample">Load 3 sample slides</button>
+    <button type="button" class="btn btn-sm" id="ipClear">Clear</button>
+  </div>
+  <div class="row" style="margin:8px 0">
+    <div class="narrow"><label class="lbl">Page Size</label><select id="ipSize"><option value="a4" selected>A4 (210×297 mm)</option><option value="letter">US Letter (8.5×11 in)</option><option value="fit">Fit to Image</option></select></div>
+    <div class="narrow"><label class="lbl">Orientation</label><select id="ipOrient"><option value="auto" selected>Auto (match image)</option><option value="portrait">Portrait</option><option value="landscape">Landscape</option></select></div>
+    <div class="narrow"><label class="lbl">Margin</label><select id="ipMargin"><option value="0">0 pt (Full bleed)</option><option value="24" selected>24 pt (Standard)</option><option value="48">48 pt (Wide)</option></select></div>
+    <div><label class="lbl">Output filename</label><input type="text" id="ipName" value="images.pdf"></div>
+  </div>
+  <div class="thumb-grid" id="ipList"></div>
+  <div class="btns" style="margin:14px 0">
+    <button type="button" class="btn primary" id="ipBuild" disabled>📄 Build &amp; Download PDF</button>
+  </div>
+  <p id="ipStatus" style="color:var(--muted);font-size:13.5px;margin:4px 0"></p>
+  <p class="err" id="ipErr"></p>
+  <p style="color:var(--muted);font-size:13px;margin-top:12px">Related: <a href="/tools/pdf-merge-split/">PDF Merge &amp; Split →</a> · <a href="/tools/pdf-to-images/">PDF to Images →</a> · <a href="/tools/pdf-sign-watermark/">Sign PDF &amp; Watermark →</a></p>`;
+
+  const renderQueue=()=>{
+    $('#ipBuild').disabled=!items.length;
+    $('#ipList').innerHTML=items.map((it,idx)=>`
+      <div class="thumb-card">
+        <img src="${it.url}" alt="${esc(it.name)}" style="transform:rotate(${it.rot}deg);aspect-ratio:4/3;object-fit:contain;background:#f8fafc">
+        <div class="thumb-meta"><strong style="font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(it.name)}</strong><small>${it.w}×${it.h}px · ${it.rot}°</small></div>
+        <div style="display:flex;gap:4px">
+          <button type="button" class="btn btn-sm" data-iprot="${idx}" title="Rotate 90°">↻</button>
+          <button type="button" class="btn btn-sm" data-ipup="${idx}" ${idx===0?'disabled':''}>↑</button>
+          <button type="button" class="btn btn-sm" data-ipdn="${idx}" ${idx===items.length-1?'disabled':''}>↓</button>
+          <button type="button" class="btn btn-sm" data-iprm="${idx}" style="margin-left:auto">✕</button>
+        </div>
+      </div>`).join('');
+    $$('[data-iprot]').forEach(b=>b.addEventListener('click',()=>{const it=items[Number(b.dataset.iprot)];it.rot=(it.rot+90)%360;renderQueue();}));
+    $$('[data-ipup]').forEach(b=>b.addEventListener('click',()=>{const i=Number(b.dataset.ipup);if(i>0){[items[i-1],items[i]]=[items[i],items[i-1]];renderQueue();}}));
+    $$('[data-ipdn]').forEach(b=>b.addEventListener('click',()=>{const i=Number(b.dataset.ipdn);if(i<items.length-1){[items[i+1],items[i]]=[items[i],items[i+1]];renderQueue();}}));
+    $$('[data-iprm]').forEach(b=>b.addEventListener('click',()=>{const [it]=items.splice(Number(b.dataset.iprm),1);URL.revokeObjectURL(it.url);renderQueue();}));
+  };
+  const addFiles=async fileList=>{
+    for(const f of fileList){
+      if(!f.type.startsWith('image/'))continue;
+      const bmp=await createImageBitmap(f);
+      const w=bmp.width,h=bmp.height;bmp.close();
+      items.push({id:++seq,name:f.name,blob:f,url:URL.createObjectURL(f),w,h,rot:0});
+    }
+    renderQueue();
+  };
+  const drop=$('#ipDrop'),fin=$('#ipFile');
+  drop.addEventListener('click',()=>fin.click());
+  drop.addEventListener('dragover',e=>{e.preventDefault();drop.classList.add('over');});
+  drop.addEventListener('dragleave',()=>drop.classList.remove('over'));
+  drop.addEventListener('drop',e=>{e.preventDefault();drop.classList.remove('over');addFiles(e.dataTransfer.files);});
+  fin.addEventListener('change',()=>addFiles(fin.files));
+  $('#ipClear').addEventListener('click',()=>{items.forEach(i=>URL.revokeObjectURL(i.url));items=[];renderQueue();$('#ipStatus').textContent='';});
+  $('#ipSample').addEventListener('click',async()=>{
+    const defs=[
+      ['#14101f','#f5c542','Slide 1: Cover','WandTools Local PDF Pack'],
+      ['#1e293b','#38bdf8','Slide 2: Metrics','Zero Uploads · 100% Client-Side'],
+      ['#1f2937','#4ade80','Slide 3: Summary','Built with MIT pdf-lib']
+    ];
+    const files=[];
+    for(let i=0;i<defs.length;i++){
+      const [bg,fg,t1,t2]=defs[i];
+      const cv=document.createElement('canvas');cv.width=800;cv.height=500;
+      const ctx=cv.getContext('2d');ctx.fillStyle=bg;ctx.fillRect(0,0,800,500);
+      ctx.fillStyle=fg;ctx.font='bold 48px system-ui';ctx.fillText(t1,60,210);
+      ctx.fillStyle='#e5e7eb';ctx.font='28px system-ui';ctx.fillText(t2,60,280);
+      const b=await new Promise(r=>cv.toBlob(r,'image/png'));
+      files.push(new File([b],`sample-slide-${i+1}.png`,{type:'image/png'}));
+    }
+    await addFiles(files);
+  });
+  $('#ipBuild').addEventListener('click',async()=>{
+    if(!items.length)return;
+    $('#ipErr').textContent='';$('#ipStatus').textContent='Building PDF locally…';$('#ipBuild').disabled=true;
+    try{
+      const {PDFDocument}=await ensurePdfLib();
+      const doc=await PDFDocument.create();
+      const size=$('#ipSize').value,orient=$('#ipOrient').value,margin=Number($('#ipMargin').value)||0;
+      for(let i=0;i<items.length;i++){
+        const it=items[i];
+        $('#ipStatus').textContent=`Embedding image ${i+1} / ${items.length}…`;
+        const bmp=await createImageBitmap(it.blob);
+        const rotRad=(it.rot*Math.PI)/180;
+        const swap=it.rot%180!==0;
+        const cw=swap?bmp.height:bmp.width,ch=swap?bmp.width:bmp.height;
+        const cv=document.createElement('canvas');cv.width=cw;cv.height=ch;
+        const ctx=cv.getContext('2d');ctx.fillStyle='#ffffff';ctx.fillRect(0,0,cw,ch);
+        ctx.translate(cw/2,ch/2);ctx.rotate(rotRad);ctx.drawImage(bmp,-bmp.width/2,-bmp.height/2);
+        bmp.close();
+        const jpgBlob=await new Promise(r=>cv.toBlob(r,'image/jpeg',0.90));
+        const img=await doc.embedJpg(await jpgBlob.arrayBuffer());
+        let pw,ph;
+        if(size==='fit'){pw=cw+margin*2;ph=ch+margin*2;}
+        else{
+          const base=size==='letter'?[612,792]:[595.28,841.89];
+          const land=orient==='landscape'||(orient==='auto'&&cw>ch);
+          pw=land?base[1]:base[0];ph=land?base[0]:base[1];
+        }
+        const page=doc.addPage([pw,ph]);
+        const maxW=pw-margin*2,maxH=ph-margin*2;
+        const fit=Math.min(maxW/cw,maxH/ch);
+        const dw=cw*fit,dh=ch*fit;
+        page.drawImage(img,{x:(pw-dw)/2,y:(ph-dh)/2,width:dw,height:dh});
+      }
+      const outBytes=await doc.save();
+      const outName=($('#ipName').value.trim()||'images.pdf').replace(/(?<!\.pdf)$/i,'.pdf');
+      download(outName,new Blob([outBytes],{type:'application/pdf'}),'application/pdf');
+      $('#ipStatus').textContent=`✓ Created ${outName} (${items.length} page(s), ${fmtSize(outBytes.byteLength)})`;
+    }catch(e){$('#ipErr').textContent=e.message;$('#ipStatus').textContent='';}
+    finally{$('#ipBuild').disabled=!items.length;}
+  });
+};
+
+/* ---------- v0.7.0: Barcode Generator + Printable Labels ---------- */
+IMPL['barcode-labels']=()=>{
+  const DEFAULTS={code128:'WAND-SKU-0042',ean13:'489123456789',upca:'03600029145',code39:'INV-2026-A',itf:'1234567890'};
+  const PRESETS={
+    'a4-24':{label:'A4 Sticker (3×8 = 24/page)',pageW:210,pageH:297,cols:3,rows:8,padX:6,padY:12,gapX:2,gapY:0},
+    'a4-10':{label:'A4 Medium (2×5 = 10/page)',pageW:210,pageH:297,cols:2,rows:5,padX:8,padY:12,gapX:4,gapY:2},
+    'avery-5160':{label:'US Letter / Avery 5160 (3×10 = 30/page)',pageW:215.9,pageH:279.4,cols:3,rows:10,padX:4.8,padY:12.7,gapX:3.2,gapY:0},
+    'thermal-50x30':{label:'Thermal Roll (50×30 mm)',pageW:50,pageH:30,cols:1,rows:1,padX:2,padY:2,gapX:0,gapY:0},
+    'thermal-100x150':{label:'Thermal Shipping (100×150 mm)',pageW:100,pageH:150,cols:1,rows:1,padX:4,padY:6,gapX:0,gapY:0}
+  };
+  const SAMPLE_BATCH=`489123456789, Oolong Tea 250g, HK$68, 3
+489123456790, Jasmine Green Tea, HK$58, 3
+489123456791, Matcha Tin 100g, HK$128, 2
+489123456792, Ceramic Teapot, HK$240, 1`;
+  let tab='single';
+  box.innerHTML=`
+  <div class="tab-row">
+    <button type="button" class="btn primary btn-sm" data-btab="single">||| Single Barcode</button>
+    <button type="button" class="btn btn-sm" data-btab="batch">🏷 Batch Label Sheet &amp; Print</button>
+  </div>
+  <div id="bcSingle">
+    <div class="row">
+      <div class="narrow"><label class="lbl">Format</label><select id="bcFmt">
+        <option value="code128" selected>Code 128 (ASCII)</option>
+        <option value="ean13">EAN-13 (Retail)</option>
+        <option value="upca">UPC-A (US Retail)</option>
+        <option value="code39">Code 39 (Logistics)</option>
+        <option value="itf">ITF (Interleaved 2 of 5)</option>
+      </select></div>
+      <div><label class="lbl">Value</label><input type="text" id="bcVal" value="WAND-SKU-0042"></div>
+    </div>
+    <div class="row" style="margin-top:8px">
+      <div><label class="lbl">Title (optional)</label><input type="text" id="bcTitle" placeholder="e.g. Oolong Tea 250g"></div>
+      <div class="narrow"><label class="lbl">Price / Note</label><input type="text" id="bcSub" placeholder="e.g. HK$68"></div>
+      <div class="narrow"><label class="lbl">Bar Width: <span id="bcWLbl">2</span>px</label><input type="range" id="bcW" min="1" max="4" step="0.5" value="2"></div>
+      <div class="narrow"><label class="lbl">Height: <span id="bcHLbl">74</span>px</label><input type="range" id="bcH" min="36" max="140" value="74"></div>
+    </div>
+    <label style="display:flex;gap:7px;align-items:center;margin:10px 0;cursor:pointer"><input type="checkbox" id="bcShowTxt" checked> Show human-readable text</label>
+    <p class="err" id="bcErr"></p>
+    <div id="bcPrev" style="background:#fff;border:1px solid var(--line);border-radius:12px;padding:18px;text-align:center;overflow-x:auto"></div>
+    <div class="btns" style="margin-top:12px">
+      <button type="button" class="btn primary" id="bcDlSvg">⬇ Download SVG</button>
+      <button type="button" class="btn" id="bcDlPng">⬇ Download PNG (300 DPI)</button>
+    </div>
+  </div>
+
+  <div id="bcBatch" hidden>
+    <div class="btns" style="margin:0 0 8px">
+      <button type="button" class="btn btn-sm" id="bcLoadSamp">Load sample merchant SKUs</button>
+    </div>
+    <label class="lbl">SKU List (<code>Value, Title, Price, Copies</code> — one per line)</label>
+    <textarea id="bcLines" style="min-height:115px">${SAMPLE_BATCH}</textarea>
+    <div class="row" style="margin-top:10px">
+      <div class="narrow"><label class="lbl">Barcode Format</label><select id="bcBFmt">
+        <option value="ean13" selected>EAN-13</option><option value="code128">Code 128</option><option value="upca">UPC-A</option><option value="code39">Code 39</option><option value="itf">ITF</option>
+      </select></div>
+      <div><label class="lbl">Label Sheet Preset</label><select id="bcPreset">${Object.entries(PRESETS).map(([k,p])=>`<option value="${k}">${p.label}</option>`).join('')}</select></div>
+    </div>
+    <p id="bcBStat" style="color:var(--muted);font-size:13.5px;margin:8px 0"></p>
+    <p class="err" id="bcBErr"></p>
+    <div class="btns" style="margin:8px 0 12px">
+      <button type="button" class="btn primary" id="bcPrint">🖨 Print Labels</button>
+      <button type="button" class="btn" id="bcPdf">📄 Download Print-Ready PDF</button>
+    </div>
+    <div id="bcSheetWrap" class="label-sheet"></div>
+  </div>`;
+
+  let lastSvg='';
+  const renderSingle=()=>{
+    $('#bcErr').textContent='';
+    $('#bcWLbl').textContent=$('#bcW').value;$('#bcHLbl').textContent=$('#bcH').value;
+    try{
+      lastSvg=window.wand.barcode.toSvg($('#bcVal').value,{
+        format:$('#bcFmt').value,barWidth:Number($('#bcW').value),height:Number($('#bcH').value),
+        showText:$('#bcShowTxt').checked,title:$('#bcTitle').value.trim(),subtitle:$('#bcSub').value.trim()
+      });
+      $('#bcPrev').innerHTML=lastSvg;
+    }catch(e){lastSvg='';$('#bcPrev').innerHTML='';$('#bcErr').textContent=e.message;}
+  };
+  const parseBatch=()=>{
+    const fmt=$('#bcBFmt').value;
+    const out=[];const errs=[];
+    const lines=$('#bcLines').value.split('\n').map(l=>l.trim()).filter(Boolean);
+    for(let i=0;i<lines.length;i++){
+      const parts=lines[i].split(',').map(s=>s.trim());
+      const val=parts[0],title=parts[1]||'',sub=parts[2]||'',copies=Math.max(1,Math.min(200,Number(parts[3])||1));
+      try{
+        const svg=window.wand.barcode.toSvg(val,{format:fmt,barWidth:1.6,height:44,quietZone:6,title,subtitle:sub});
+        for(let c=0;c<copies;c++)out.push({val,title,sub,svg});
+      }catch(e){errs.push(`Line ${i+1}: ${e.message}`);}
+    }
+    return {labels:out,errs};
+  };
+  const renderBatch=()=>{
+    const p=PRESETS[$('#bcPreset').value];
+    const {labels,errs}=parseBatch();
+    $('#bcBErr').textContent=errs.slice(0,3).join(' · ');
+    const perPage=p.cols*p.rows;
+    const pages=Math.max(1,Math.ceil(labels.length/perPage));
+    $('#bcBStat').textContent=`${labels.length} label(s) → ${pages} sheet(s) using ${p.label}`;
+    $('#bcSheetWrap').style.gridTemplateColumns=`repeat(${p.cols}, minmax(0, 1fr))`;
+    $('#bcSheetWrap').innerHTML=labels.slice(0,perPage).map(l=>`<div class="label-cell">${l.svg}</div>`).join('')||'<p style="color:#666;padding:12px">Add SKUs above to preview labels.</p>';
+  };
+  const svgToCanvas=async(svgStr,scale=3)=>{
+    const m=svgStr.match(/viewBox="0 0 (\d+(?:\.\d+)?) (\d+(?:\.\d+)?)"/);
+    const w=Math.ceil((m?Number(m[1]):240)*scale),h=Math.ceil((m?Number(m[2]):100)*scale);
+    const img=new Image();
+    const url=URL.createObjectURL(new Blob([svgStr],{type:'image/svg+xml;charset=utf-8'}));
+    await new Promise((res,rej)=>{img.onload=res;img.onerror=rej;img.src=url;});
+    const cv=document.createElement('canvas');cv.width=w;cv.height=h;
+    const ctx=cv.getContext('2d');ctx.fillStyle='#ffffff';ctx.fillRect(0,0,w,h);ctx.drawImage(img,0,0,w,h);
+    URL.revokeObjectURL(url);return cv;
+  };
+  $$('[data-btab]').forEach(b=>b.addEventListener('click',()=>{
+    tab=b.dataset.btab;$$('[data-btab]').forEach(x=>x.classList.toggle('primary',x===b));
+    $('#bcSingle').hidden=tab!=='single';$('#bcBatch').hidden=tab!=='batch';
+    if(tab==='batch')renderBatch();
+  }));
+  $('#bcFmt').addEventListener('change',()=>{$('#bcVal').value=DEFAULTS[$('#bcFmt').value];renderSingle();});
+  ['bcVal','bcTitle','bcSub','bcW','bcH','bcShowTxt'].forEach(id=>$('#'+id).addEventListener('input',renderSingle));
+  $('#bcDlSvg').addEventListener('click',()=>{if(lastSvg)download(`barcode-${$('#bcFmt').value}.svg`,lastSvg,'image/svg+xml');});
+  $('#bcDlPng').addEventListener('click',async()=>{
+    if(!lastSvg)return;
+    const cv=await svgToCanvas(lastSvg,3);
+    cv.toBlob(b=>download(`barcode-${$('#bcFmt').value}.png`,b,'image/png'),'image/png');
+  });
+  $('#bcLoadSamp').addEventListener('click',()=>{$('#bcLines').value=SAMPLE_BATCH;$('#bcBFmt').value='ean13';renderBatch();});
+  ['bcLines','bcBFmt','bcPreset'].forEach(id=>$('#'+id).addEventListener('input',renderBatch));
+  $('#bcPrint').addEventListener('click',()=>{
+    const p=PRESETS[$('#bcPreset').value];
+    const {labels}=parseBatch();
+    if(!labels.length){toast('No valid labels to print');return;}
+    const perPage=p.cols*p.rows;
+    const pages=[];for(let i=0;i<labels.length;i+=perPage)pages.push(labels.slice(i,i+perPage));
+    const win=window.open('','_blank');
+    if(!win){toast('Popup blocked — allow popups or export PDF');return;}
+    const html=`<!doctype html><html><head><meta charset="utf-8"><title>WandTools Barcode Labels</title><style>
+      @page{size:${p.pageW}mm ${p.pageH}mm;margin:0}*{box-sizing:border-box}body{margin:0;font-family:system-ui,sans-serif}
+      .sheet{width:${p.pageW}mm;height:${p.pageH}mm;padding:${p.padY}mm ${p.padX}mm;display:grid;grid-template-columns:repeat(${p.cols},1fr);grid-template-rows:repeat(${p.rows},1fr);column-gap:${p.gapX}mm;row-gap:${p.gapY}mm;page-break-after:always}
+      .sheet:last-child{page-break-after:auto}.cell{display:flex;align-items:center;justify-content:center;padding:1mm;overflow:hidden}
+      .cell svg{max-width:100%;max-height:100%;width:auto;height:auto}
+    </style></head><body>${pages.map(pg=>`<div class="sheet">${pg.map(l=>`<div class="cell">${l.svg}</div>`).join('')}</div>`).join('')}<script>window.onload=()=>window.print();<\/script></body></html>`;
+    win.document.write(html);win.document.close();
+  });
+  $('#bcPdf').addEventListener('click',async()=>{
+    const p=PRESETS[$('#bcPreset').value];
+    const {labels}=parseBatch();
+    if(!labels.length){toast('No valid labels to export');return;}
+    $('#bcBStat').textContent='Building print-ready PDF locally…';
+    try{
+      const {PDFDocument}=await ensurePdfLib();
+      const doc=await PDFDocument.create();
+      const mm2pt=72/25.4;
+      const pw=p.pageW*mm2pt,ph=p.pageH*mm2pt;
+      const px=p.padX*mm2pt,py=p.padY*mm2pt,gx=p.gapX*mm2pt,gy=p.gapY*mm2pt;
+      const cw=(pw-px*2-gx*(p.cols-1))/p.cols;
+      const ch=(ph-py*2-gy*(p.rows-1))/p.rows;
+      const perPage=p.cols*p.rows;
+      const pngCache={};
+      for(let i=0;i<labels.length;i++){
+        if(i%perPage===0)doc.addPage([pw,ph]);
+        const page=doc.getPages()[doc.getPageCount()-1];
+        const l=labels[i];
+        if(!pngCache[l.svg]){
+          const cv=await svgToCanvas(l.svg,2.5);
+          const b=await new Promise(r=>cv.toBlob(r,'image/png'));
+          pngCache[l.svg]={img:await doc.embedPng(await b.arrayBuffer()),w:cv.width,h:cv.height};
+        }
+        const entry=pngCache[l.svg];
+        const slot=i%perPage,col=slot%p.cols,row=Math.floor(slot/p.cols);
+        const x0=px+col*(cw+gx),yTop=ph-py-row*(ch+gy);
+        const fit=Math.min((cw-6)/entry.w,(ch-6)/entry.h);
+        const dw=entry.w*fit,dh=entry.h*fit;
+        page.drawImage(entry.img,{x:x0+(cw-dw)/2,y:yTop-ch+(ch-dh)/2,width:dw,height:dh});
+      }
+      const outBytes=await doc.save();
+      download('wandtools-barcode-labels.pdf',new Blob([outBytes],{type:'application/pdf'}),'application/pdf');
+      $('#bcBStat').textContent=`✓ Downloaded wandtools-barcode-labels.pdf (${doc.getPageCount()} page(s), ${fmtSize(outBytes.byteLength)})`;
+    }catch(e){$('#bcBErr').textContent=e.message;}
+  });
+  renderSingle();
+};
+
+/* ---------- v0.7.0: ID Card Watermark & Redactor (HK) ---------- */
+IMPL['hk-id-watermark']=()=>{
+  const today=new Date().toISOString().slice(0,10);
+  const HK_PRESETS=[
+    ['租樓 / 業主核實','僅供租樓核實用途 · 複印無效 / FOR TENANCY ONLY'],
+    ['銀行開戶 / 按揭','僅供銀行申請用途 · 複印無效 / FOR BANKING ONLY'],
+    ['求職 / 入職登記','僅供求職申請用途 · 複印無效 / FOR EMPLOYMENT ONLY'],
+    ['電訊 / 寬頻開台','僅供電訊登記用途 · 複印無效 / FOR TELECOM ONLY']
+  ];
+  let baseCanvas=null,boxes=[],dragStart=null,dragCur=null;
+  box.innerHTML=`
+  <div style="margin-bottom:10px"><span class="badge badge-safe">🔒 100% 本地處理 · 絕不上傳身份證 · 自動清除 EXIF/GPS</span></div>
+  <div class="drop" id="hkDrop">上載身份證相片 / 影印本 (Drop ID photo here)<br><small>PNG / JPG / WebP — 所有水印與遮蔽永久燒錄至像素，無須上傳伺服器</small></div>
+  <input type="file" id="hkFile" accept="image/*" hidden>
+  <div class="btns" style="margin:10px 0">
+    <button type="button" class="btn btn-sm" id="hkMockBtn">🪪 載入模擬樣本身份證 (Load Mock HKID)</button>
+  </div>
+  <label class="lbl">1. 選擇香港常用用途水印（Purpose Watermark Presets）</label>
+  <div class="pill-row" style="margin-bottom:8px">${HK_PRESETS.map(([lbl,txt])=>`<button type="button" class="btn btn-sm" data-hkp="${esc(txt)}">${lbl}</button>`).join('')}</div>
+  <div class="row">
+    <div style="flex:2"><label class="lbl">水印文字</label><input type="text" id="hkWmTxt" value="${esc(HK_PRESETS[0][1])}"></div>
+    <div class="narrow"><label class="lbl">顏色</label><select id="hkColor"><option value="#4b5563">深灰</option><option value="#dc2626">紅色</option><option value="#1d4ed8">藍色</option></select></div>
+    <div class="narrow"><label class="lbl">密度</label><select id="hkDens"><option value="dense">密鋪</option><option value="std" selected>標準</option><option value="single">置中單行</option></select></div>
+  </div>
+  <div class="row" style="margin-top:8px;align-items:center">
+    <div class="narrow"><label class="lbl">透明度: <span id="hkOpLbl">28%</span></label><input type="range" id="hkOp" min="10" max="60" value="28"></div>
+    <div class="narrow"><label class="lbl">角度: <span id="hkAngLbl">-28°</span></label><input type="range" id="hkAng" min="-50" max="50" value="-28"></div>
+    <label style="display:flex;gap:7px;align-items:center;cursor:pointer"><input type="checkbox" id="hkDate" checked> 自動加上今日日期 (${today})</label>
+  </div>
+  <label class="lbl" style="margin-top:12px">2. 拖曳遮蔽敏感資料（Draw Redaction Boxes）</label>
+  <div class="btns" style="margin:6px 0">
+    <select id="hkRedactStyle" style="max-width:150px"><option value="black">純黑遮蓋</option><option value="mosaic">馬賽克模糊</option></select>
+    <button type="button" class="btn btn-sm" id="hkMaskNum">+ 遮號碼尾數</button>
+    <button type="button" class="btn btn-sm" id="hkMaskDob">+ 遮出生日期</button>
+    <button type="button" class="btn btn-sm" id="hkMaskFace">+ 遮人像相片</button>
+    <button type="button" class="btn btn-sm" id="hkClearMask">清除遮蔽</button>
+  </div>
+  <div style="text-align:center;margin:10px 0" id="hkStageWrap" hidden>
+    <div class="sig-stage"><canvas id="hkCv"></canvas></div>
+  </div>
+  <div class="checks" style="margin:10px 0;display:flex;gap:18px;flex-wrap:wrap">
+    <label><input type="checkbox" id="hkGray"> 黑白影印效果 (Grayscale)</label>
+    <label><input type="checkbox" id="hkA4"> A4 白紙置中排版（匯出圖片／PDF）</label>
+  </div>
+  <div class="btns">
+    <button type="button" class="btn primary" id="hkDlPng" disabled>⬇ 下載安全副本 PNG</button>
+    <button type="button" class="btn" id="hkDlJpg" disabled>⬇ 下載 JPG</button>
+    <button type="button" class="btn" id="hkDlPdf" disabled>📄 匯出 A4 PDF</button>
+  </div>
+  <p id="hkStatus" style="color:var(--muted);font-size:13.5px;margin-top:6px"></p>`;
+
+  const renderFinal=(forExport=false)=>{
+    if(!baseCanvas)return null;
+    const W=baseCanvas.width,H=baseCanvas.height;
+    const work=document.createElement('canvas');work.width=W;work.height=H;
+    const ctx=work.getContext('2d');
+    ctx.drawImage(baseCanvas,0,0);
+    // Optional grayscale photocopy filter
+    if($('#hkGray').checked){
+      const imgD=ctx.getImageData(0,0,W,H),d=imgD.data;
+      for(let i=0;i<d.length;i+=4){
+        const g=Math.min(255,Math.max(0,(0.299*d[i]+0.587*d[i+1]+0.114*d[i+2]-128)*1.12+132));
+        d[i]=d[i+1]=d[i+2]=g;
+      }
+      ctx.putImageData(imgD,0,0);
+    }
+    // Irreversible redaction boxes
+    const style=$('#hkRedactStyle').value;
+    const allBoxes=dragStart&&dragCur?[...boxes,{
+      x:Math.min(dragStart.x,dragCur.x),y:Math.min(dragStart.y,dragCur.y),
+      w:Math.abs(dragCur.x-dragStart.x),h:Math.abs(dragCur.y-dragStart.y)
+    }]:boxes;
+    for(const b of allBoxes){
+      const bx=Math.max(0,Math.round(b.x*W)),by=Math.max(0,Math.round(b.y*H));
+      const bw=Math.max(1,Math.min(W-bx,Math.round(b.w*W))),bh=Math.max(1,Math.min(H-by,Math.round(b.h*H)));
+      if(style==='mosaic'){
+        const blk=Math.max(10,Math.round(Math.min(bw,bh)/4));
+        for(let py=by;py<by+bh;py+=blk){
+          for(let px=bx;px<bx+bw;px+=blk){
+            const s=ctx.getImageData(px,py,1,1).data;
+            ctx.fillStyle=`rgb(${s[0]},${s[1]},${s[2]})`;
+            ctx.fillRect(px,py,Math.min(blk,bx+bw-px),Math.min(blk,by+bh-py));
+          }
+        }
+      }else{
+        ctx.fillStyle='#000000';ctx.fillRect(bx,by,bw,bh);
+      }
+    }
+    // Watermark text
+    const baseTxt=$('#hkWmTxt').value.trim();
+    const wmTxt=baseTxt+($('#hkDate').checked?`  ${today}`:'');
+    if(wmTxt){
+      ctx.save();
+      ctx.globalAlpha=Number($('#hkOp').value)/100;
+      ctx.fillStyle=$('#hkColor').value;
+      const dens=$('#hkDens').value;
+      const fs=Math.round(Math.max(15,W*(dens==='single'?0.048:0.036)));
+      ctx.font=`700 ${fs}px system-ui, "PingFang HK", "Microsoft JhengHei", sans-serif`;
+      ctx.textAlign='center';ctx.textBaseline='middle';
+      ctx.translate(W/2,H/2);ctx.rotate((Number($('#hkAng').value)||0)*Math.PI/180);
+      if(dens==='single'){ctx.fillText(wmTxt,0,0);}
+      else{
+        const tw=ctx.measureText(wmTxt).width;
+        const stepX=Math.max(fs*8,tw+(dens==='dense'?fs*1.2:fs*2.8));
+        const stepY=dens==='dense'?fs*2.8:fs*4.6;
+        const span=Math.hypot(W,H);
+        for(let y=-span;y<=span;y+=stepY)for(let x=-span;x<=span;x+=stepX)ctx.fillText(wmTxt,x,y);
+      }
+      ctx.restore();
+    }
+    if(forExport&&$('#hkA4').checked){
+      const a4=document.createElement('canvas');a4.width=1240;a4.height=1754;
+      const aCtx=a4.getContext('2d');aCtx.fillStyle='#ffffff';aCtx.fillRect(0,0,a4.width,a4.height);
+      const fit=Math.min((a4.width-180)/W,(a4.height-240)/H);
+      const dw=W*fit,dh=H*fit;
+      aCtx.drawImage(work,(a4.width-dw)/2,(a4.height-dh)/2,dw,dh);
+      return a4;
+    }
+    const disp=$('#hkCv');disp.width=W;disp.height=H;disp.getContext('2d').drawImage(work,0,0);
+    return work;
+  };
+  const enableExports=()=>{
+    $('#hkStageWrap').hidden=false;
+    ['hkDlPng','hkDlJpg','hkDlPdf'].forEach(id=>{$('#'+id).disabled=false;});
+    renderFinal(false);
+  };
+  const loadMockId=()=>{
+    const cv=document.createElement('canvas');cv.width=900;cv.height=568;
+    const ctx=cv.getContext('2d');
+    const grad=ctx.createLinearGradient(0,0,900,568);grad.addColorStop(0,'#e0f2fe');grad.addColorStop(1,'#fae8ff');
+    ctx.fillStyle=grad;ctx.fillRect(0,0,900,568);
+    ctx.strokeStyle='#64748b';ctx.lineWidth=6;ctx.strokeRect(10,10,880,548);
+    ctx.fillStyle='#0f172a';ctx.font='bold 28px system-ui';ctx.fillText('香港特別行政區 · SPECIMEN 模擬樣本',42,66);
+    ctx.font='bold 20px system-ui';ctx.fillStyle='#dc2626';ctx.fillText('NOT A REAL ID CARD / 僅供測試',42,102);
+    ctx.fillStyle='#cbd5e1';ctx.fillRect(46,150,220,275);
+    ctx.fillStyle='#64748b';ctx.font='bold 22px system-ui';ctx.fillText('PHOTO',116,296);
+    ctx.fillStyle='#1e293b';ctx.font='bold 34px system-ui';ctx.fillText('CHAN, TAI MAN',310,196);
+    ctx.font='28px system-ui';ctx.fillText('陳大文',310,242);
+    ctx.font='20px system-ui';ctx.fillStyle='#475569';ctx.fillText('出生日期 Date of Birth',310,310);
+    ctx.font='bold 26px ui-monospace,monospace';ctx.fillStyle='#0f172a';ctx.fillText('01-01-1990',310,348);
+    ctx.font='bold 42px ui-monospace,monospace';ctx.fillText('Z123456(7)',575,505);
+    baseCanvas=cv;boxes=[];enableExports();
+    $('#hkStatus').textContent='已載入模擬樣本身份證（SPECIMEN）。可拖曳畫面遮蔽任何區域。';
+  };
+  const cv=$('#hkCv');
+  const cvPt=e=>{const r=cv.getBoundingClientRect();return{x:Math.max(0,Math.min(1,(e.clientX-r.left)/r.width)),y:Math.max(0,Math.min(1,(e.clientY-r.top)/r.height))};};
+  cv.addEventListener('pointerdown',e=>{if(!baseCanvas)return;dragStart=cvPt(e);dragCur=dragStart;cv.setPointerCapture(e.pointerId);});
+  cv.addEventListener('pointermove',e=>{if(!dragStart)return;dragCur=cvPt(e);renderFinal(false);});
+  cv.addEventListener('pointerup',()=>{
+    if(dragStart&&dragCur){
+      const x=Math.min(dragStart.x,dragCur.x),y=Math.min(dragStart.y,dragCur.y);
+      const w=Math.abs(dragCur.x-dragStart.x),h=Math.abs(dragCur.y-dragStart.y);
+      if(w>0.02&&h>0.02)boxes.push({x,y,w,h});
+    }
+    dragStart=null;dragCur=null;renderFinal(false);
+  });
+  const drop=$('#hkDrop'),fin=$('#hkFile');
+  const loadPhoto=async f=>{
+    if(!f)return;
+    const bmp=await createImageBitmap(f);
+    const maxW=1400,sc=bmp.width>maxW?maxW/bmp.width:1;
+    const c=document.createElement('canvas');c.width=Math.round(bmp.width*sc);c.height=Math.round(bmp.height*sc);
+    c.getContext('2d').drawImage(bmp,0,0,c.width,c.height);bmp.close();
+    baseCanvas=c;boxes=[];enableExports();
+    $('#hkStatus').textContent=`已載入 ${f.name}（輸出時會自動去除 EXIF/GPS 中繼資料）`;
+  };
+  drop.addEventListener('click',()=>fin.click());
+  drop.addEventListener('dragover',e=>{e.preventDefault();drop.classList.add('over');});
+  drop.addEventListener('dragleave',()=>drop.classList.remove('over'));
+  drop.addEventListener('drop',e=>{e.preventDefault();drop.classList.remove('over');loadPhoto(e.dataTransfer.files[0]);});
+  fin.addEventListener('change',()=>loadPhoto(fin.files[0]));
+  $('#hkMockBtn').addEventListener('click',loadMockId);
+  $$('[data-hkp]').forEach(b=>b.addEventListener('click',()=>{$('#hkWmTxt').value=b.dataset.hkp;renderFinal(false);}));
+  ['hkWmTxt','hkColor','hkDens','hkOp','hkAng','hkDate','hkRedactStyle','hkGray','hkA4'].forEach(id=>{
+    $('#'+id).addEventListener('input',()=>{$('#hkOpLbl').textContent=$('#hkOp').value+'%';$('#hkAngLbl').textContent=$('#hkAng').value+'°';renderFinal(false);});
+  });
+  $('#hkMaskNum').addEventListener('click',()=>{boxes.push({x:0.74,y:0.81,w:0.21,h:0.12});renderFinal(false);});
+  $('#hkMaskDob').addEventListener('click',()=>{boxes.push({x:0.33,y:0.55,w:0.24,h:0.10});renderFinal(false);});
+  $('#hkMaskFace').addEventListener('click',()=>{boxes.push({x:0.05,y:0.26,w:0.25,h:0.49});renderFinal(false);});
+  $('#hkClearMask').addEventListener('click',()=>{boxes=[];renderFinal(false);});
+  $('#hkDlPng').addEventListener('click',()=>{const c=renderFinal(true);if(c)c.toBlob(b=>{download('hkid-watermarked.png',b,'image/png');$('#hkStatus').textContent=`✓ 已下載 hkid-watermarked.png (${fmtSize(b.size)})`;},'image/png');});
+  $('#hkDlJpg').addEventListener('click',()=>{const c=renderFinal(true);if(c)c.toBlob(b=>{download('hkid-watermarked.jpg',b,'image/jpeg');$('#hkStatus').textContent=`✓ 已下載 hkid-watermarked.jpg (${fmtSize(b.size)})`;},'image/jpeg',0.9);});
+  $('#hkDlPdf').addEventListener('click',async()=>{
+    const c=renderFinal(true);if(!c)return;
+    $('#hkStatus').textContent='匯出 A4 PDF 中…';
+    const {PDFDocument}=await ensurePdfLib();
+    const doc=await PDFDocument.create();
+    const page=doc.addPage([595.28,841.89]);
+    const jb=await new Promise(r=>c.toBlob(r,'image/jpeg',0.92));
+    const img=await doc.embedJpg(await jb.arrayBuffer());
+    const fit=Math.min(515/c.width,760/c.height);
+    const dw=c.width*fit,dh=c.height*fit;
+    page.drawImage(img,{x:(595.28-dw)/2,y:(841.89-dh)/2,width:dw,height:dh});
+    const out=await doc.save();
+    download('hkid-watermarked-a4.pdf',new Blob([out],{type:'application/pdf'}),'application/pdf');
+    $('#hkStatus').textContent=`✓ 已匯出 hkid-watermarked-a4.pdf (${fmtSize(out.byteLength)})`;
+  });
+};
+
+/* ---------- v0.7.0: Bank Statement PDF to CSV (PDF.js + pure JS balance check) ---------- */
+IMPL['bank-statement-csv']=()=>{
+  let state={openingBalance:null,closingBalance:null,transactions:[],rawLines:[]};
+  let lastBytes=null,lastName='statement';
+
+  const makeSampleBankPdf=()=>{
+    const ps=(x,y,t,sz=10)=>`BT /F1 ${sz} Tf ${x} ${y} Td (${String(t).replace(/\\/g,'\\\\').replace(/\(/g,'\\(').replace(/\)/g,'\\)')}) Tj ET`;
+    const p1=[
+      ps(45,790,'HARBOUR BANK (HONG KONG) - MONTHLY STATEMENT',15),
+      ps(45,770,'Statement Period: 01 Nov 2026 - 30 Nov 2026   Account: 004-123-456789',10),
+      ps(45,735,'Date',10),ps(120,735,'Description',10),ps(345,735,'Withdrawal',10),ps(430,735,'Deposit',10),ps(510,735,'Balance',10),
+      ps(45,712,'Opening Balance',10),ps(502,712,'25,000.00',10),
+      ps(45,688,'02 Nov',10),ps(120,688,'SUPERMARKET CENTRAL HK',10),ps(352,688,'450.50',10),ps(502,688,'24,549.50',10),
+      ps(45,664,'05 Nov',10),ps(120,664,'OCTOPUS AUTO ADD VALUE',10),ps(352,664,'500.00',10),ps(502,664,'24,049.50',10),
+      ps(45,640,'08 Nov',10),ps(120,640,'MTR CORPORATION LIMITED',10),ps(352,640,'120.00',10),ps(502,640,'23,929.50',10),
+      ps(120,626,'MONTHLY PASS REF #8821',9),
+      ps(45,600,'15 Nov',10),ps(120,600,'PAYROLL ACME TECHNOLOGY LTD',10),ps(422,600,'32,000.00',10),ps(502,600,'55,929.50',10),
+      ps(45,45,'Page 1 of 2',9),
+    ].join('\n');
+    const p2=[
+      ps(45,790,'HARBOUR BANK (HONG KONG) - Continued',13),
+      ps(45,755,'Date',10),ps(120,755,'Description',10),ps(345,755,'Withdrawal',10),ps(430,755,'Deposit',10),ps(510,755,'Balance',10),
+      ps(45,730,'20 Nov',10),ps(120,730,'RENTAL TRANSFER - FLAT 12B',10),ps(344,730,'16,500.00',10),ps(502,730,'39,429.50',10),
+      ps(45,706,'24 Nov',10),ps(120,706,'CLOUD HOSTING INV-202611',10),ps(352,706,'280.00',10),ps(502,706,'39,149.50',10),
+      ps(45,682,'29 Nov',10),ps(120,682,'SAVINGS INTEREST CREDIT',10),ps(434,682,'42.10',10),ps(502,682,'39,191.60',10),
+      ps(45,652,'Closing Balance',10),ps(502,652,'39,191.60',10),
+      ps(45,45,'Page 2 of 2',9),
+    ].join('\n');
+    return makePdfFromStreams([p1,p2]);
+  };
+
+  box.innerHTML=`
+  <div style="margin-bottom:10px"><span class="badge badge-safe">🔒 Local PDF.js · Zero financial data leaves your device</span></div>
+  <div class="drop" id="bsDrop">Drop a bank statement PDF here (text-based PDF), or click to browse<br><small>Extracts rows by X/Y coordinates, learns Debit/Credit/Balance columns &amp; verifies running balances</small></div>
+  <input type="file" id="bsFile" accept="application/pdf,.pdf" hidden>
+  <div class="btns" style="margin:10px 0">
+    <button type="button" class="btn btn-sm" id="bsSample">Load sample HK Bank Statement PDF (2 pages)</button>
+  </div>
+  <div class="row" style="margin:8px 0">
+    <div><label class="lbl">Bank / Region Format</label><select id="bsProfile">
+      <option value="auto" selected>Auto-Detect (Universal)</option>
+      <option value="hk">Hong Kong (HSBC / Hang Seng / BOCHK / SCB)</option>
+      <option value="us_uk">US / UK Banks</option>
+      <option value="eu">European (1.234,56 decimal comma)</option>
+    </select></div>
+    <div class="narrow"><label class="lbl">Statement Year</label><input type="number" id="bsYear" value="${new Date().getFullYear()}" min="1990" max="2100"></div>
+    <div class="narrow"><label class="lbl">PDF Password (if locked)</label><input type="password" id="bsPwd" placeholder="Optional" autocomplete="off"></div>
+  </div>
+  <p id="bsStatus" style="color:var(--muted);font-size:13.5px;margin:6px 0"></p>
+  <p class="err" id="bsErr"></p>
+  <div id="bsResults" hidden>
+    <div class="row" style="margin:10px 0" id="bsSummary"></div>
+    <div id="bsRecon" style="margin-bottom:10px"></div>
+    <div class="btns" style="margin:8px 0">
+      <button type="button" class="btn primary btn-sm" id="bsDlStd">⬇ Excel CSV (UTF-8 BOM)</button>
+      <button type="button" class="btn btn-sm" id="bsDlQb">⬇ QuickBooks / Xero CSV</button>
+      <button type="button" class="btn btn-sm" id="bsCopyCsv">Copy CSV</button>
+      <button type="button" class="btn btn-sm" id="bsCopyTsv">Copy TSV (Sheets)</button>
+      <button type="button" class="btn btn-sm" id="bsAddRow">+ Add Row</button>
+    </div>
+    <div style="overflow-x:auto">
+      <table class="stmt-tbl">
+        <thead><tr><th>Date</th><th>Description</th><th style="text-align:right">Debit</th><th style="text-align:right">Credit</th><th style="text-align:right">Balance</th><th>Chk</th><th></th></tr></thead>
+        <tbody id="bsBody"></tbody>
+      </table>
+    </div>
+    <details style="margin-top:12px"><summary style="cursor:pointer;color:var(--muted);font-size:13px;font-weight:600">Raw Extracted PDF Lines (for verification)</summary>
+      <div class="out" id="bsRaw" style="margin-top:6px;max-height:200px;overflow:auto;font-size:12px"></div>
+    </details>
+  </div>
+  <p style="color:var(--muted);font-size:12.5px;margin-top:12px">Note: Works best on digital (text-based) bank statement PDFs. Because every bank formats statements differently, always check the running-balance badge and review/edit any highlighted rows before importing into accounting software. Scanned PDFs? Try <a href="/tools/image-ocr/">Image to Text (OCR) →</a></p>`;
+
+  const recomputeAndRender=()=>{
+    const tx=state.transactions;
+    let prev=state.openingBalance;
+    let totDr=0,totCr=0,mismatch=0;
+    tx.forEach(t=>{
+      t.debit=Math.round((Number(t.debit)||0)*100)/100;
+      t.credit=Math.round((Number(t.credit)||0)*100)/100;
+      totDr+=t.debit;totCr+=t.credit;
+      if(t.balance!==null&&t.balance!==''&&Number.isFinite(Number(t.balance))){
+        const b=Number(t.balance);t.balance=Math.round(b*100)/100;
+        if(prev!==null){
+          const exp=Math.round((prev+t.credit-t.debit)*100)/100;
+          t.reconciled=Math.abs(exp-b)<=0.02;
+          if(!t.reconciled)mismatch++;
+        }else t.reconciled=null;
+        prev=b;
+      }else{t.balance=null;t.reconciled=null;}
+    });
+    const fmtM=n=>n===null||n===undefined?'—':Number(n).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+    $('#bsSummary').innerHTML=`
+      <div class="tool-box" style="padding:10px 12px"><div class="lbl">Transactions</div><div style="font-size:22px;font-weight:800">${tx.length}</div></div>
+      <div class="tool-box" style="padding:10px 12px"><div class="lbl">Total Debits</div><div style="font-size:20px;font-weight:750;color:var(--red)">${fmtM(totDr)}</div></div>
+      <div class="tool-box" style="padding:10px 12px"><div class="lbl">Total Credits</div><div style="font-size:20px;font-weight:750;color:var(--green)">${fmtM(totCr)}</div></div>
+      <div class="tool-box" style="padding:10px 12px"><div class="lbl">Open → Close</div><div style="font-size:15px;font-weight:700">${fmtM(state.openingBalance)} → ${fmtM(prev)}</div></div>`;
+    $('#bsRecon').innerHTML=mismatch===0&&tx.some(t=>t.reconciled===true)
+      ?'<span class="badge badge-safe">✓ All running balances reconciled</span>'
+      :mismatch>0?`<span class="badge badge-warn">⚠ ${mismatch} row(s) have a balance mismatch — review amber rows below</span>`
+      :'<span class="badge">No opening/running balance detected — verify Debit/Credit manually</span>';
+    $('#bsBody').innerHTML=tx.map((t,i)=>`
+      <tr class="${t.reconciled===false?'row-warn':''}">
+        <td><input type="text" data-bcol="date" data-bi="${i}" value="${esc(t.date||'')}" style="width:98px"></td>
+        <td><input type="text" data-bcol="description" data-bi="${i}" value="${esc(t.description||'')}" style="min-width:190px;width:100%"></td>
+        <td><input type="text" data-bcol="debit" data-bi="${i}" value="${t.debit?t.debit.toFixed(2):''}" style="width:88px;text-align:right"></td>
+        <td><input type="text" data-bcol="credit" data-bi="${i}" value="${t.credit?t.credit.toFixed(2):''}" style="width:88px;text-align:right"></td>
+        <td><input type="text" data-bcol="balance" data-bi="${i}" value="${t.balance!==null?t.balance.toFixed(2):''}" style="width:94px;text-align:right"></td>
+        <td style="text-align:center;font-weight:700">${t.reconciled===true?'<span style="color:var(--green)">✓</span>':t.reconciled===false?'<span style="color:var(--warn)">!</span>':'—'}</td>
+        <td style="white-space:nowrap">
+          <button type="button" class="btn btn-sm" data-bswap="${i}" title="Swap Debit/Credit">⇄</button>
+          ${i>0?`<button type="button" class="btn btn-sm" data-bmerge="${i}" title="Merge description up">↑</button>`:''}
+          <button type="button" class="btn btn-sm" data-bdel="${i}" title="Delete row">✕</button>
+        </td>
+      </tr>`).join('');
+    $$('[data-bcol]').forEach(inp=>inp.addEventListener('change',()=>{
+      const i=Number(inp.dataset.bi),col=inp.dataset.bcol,v=inp.value.trim();
+      if(col==='debit'||col==='credit')state.transactions[i][col]=Number(v.replace(/,/g,''))||0;
+      else if(col==='balance')state.transactions[i].balance=v===''?null:(Number(v.replace(/,/g,'')));
+      else state.transactions[i][col]=v;
+      recomputeAndRender();
+    }));
+    $$('[data-bswap]').forEach(b=>b.addEventListener('click',()=>{
+      const t=state.transactions[Number(b.dataset.bswap)];
+      [t.debit,t.credit]=[t.credit,t.debit];recomputeAndRender();
+    }));
+    $$('[data-bmerge]').forEach(b=>b.addEventListener('click',()=>{
+      const i=Number(b.dataset.bmerge);
+      state.transactions[i-1].description=(state.transactions[i-1].description+' '+state.transactions[i].description).trim();
+      state.transactions.splice(i,1);recomputeAndRender();
+    }));
+    $$('[data-bdel]').forEach(b=>b.addEventListener('click',()=>{state.transactions.splice(Number(b.dataset.bdel),1);recomputeAndRender();}));
+  };
+
+  const extractPdf=async(bytes,name)=>{
+    lastBytes=bytes;lastName=(name||'statement').replace(/\.pdf$/i,'');
+    $('#bsErr').textContent='';$('#bsStatus').textContent='Loading PDF.js locally…';$('#bsResults').hidden=true;
+    try{
+      const lib=await ensurePdfJs();
+      const pwd=$('#bsPwd').value||undefined;
+      const doc=await lib.getDocument({data:bytes.slice(),password:pwd}).promise;
+      const rows=[];const rawLines=[];
+      for(let p=1;p<=doc.numPages;p++){
+        $('#bsStatus').textContent=`Reading page ${p} / ${doc.numPages}…`;
+        const page=await doc.getPage(p);
+        const tc=await page.getTextContent();
+        const items=tc.items.filter(it=>it.str&&it.str.trim()).map(it=>({
+          x:Math.round(it.transform[4]*10)/10,
+          y:Math.round(it.transform[5]*10)/10,
+          w:Math.round((it.width||0)*10)/10,
+          text:it.str.trim()
+        }));
+        // Group into horizontal rows by Y coordinate
+        items.sort((a,b)=>Math.abs(b.y-a.y)>3?b.y-a.y:a.x-b.x);
+        const pRows=[];
+        for(const it of items){
+          const last=pRows[pRows.length-1];
+          if(last&&Math.abs(last.y-it.y)<=3.5)last.cells.push({x:it.x,text:it.text,w:it.w});
+          else pRows.push({page:p,y:it.y,cells:[{x:it.x,text:it.text,w:it.w}]});
+        }
+        for(const r of pRows){
+          r.cells.sort((a,b)=>a.x-b.x);
+          rows.push(r);
+          rawLines.push(`[P${p} y=${Math.round(r.y)}] ` + r.cells.map(c=>c.text).join(' | '));
+        }
+      }
+      const parsed=window.wand.bank.parseRows(rows,{profile:$('#bsProfile').value,year:Number($('#bsYear').value)||new Date().getFullYear()});
+      state={openingBalance:parsed.openingBalance,closingBalance:parsed.closingBalance,transactions:parsed.transactions,rawLines};
+      $('#bsRaw').textContent=rawLines.join('\n');
+      $('#bsResults').hidden=false;
+      recomputeAndRender();
+      $('#bsStatus').textContent=`✓ Parsed ${parsed.transactions.length} transaction(s) from ${doc.numPages} page(s) locally`;
+    }catch(e){
+      $('#bsErr').textContent=/password/i.test(e.message)?'This PDF is password-protected — enter the password above and re-upload.':e.message;
+      $('#bsStatus').textContent='';
+    }
+  };
+  const drop=$('#bsDrop'),fin=$('#bsFile');
+  drop.addEventListener('click',()=>fin.click());
+  drop.addEventListener('dragover',e=>{e.preventDefault();drop.classList.add('over');});
+  drop.addEventListener('dragleave',()=>drop.classList.remove('over'));
+  drop.addEventListener('drop',async e=>{e.preventDefault();drop.classList.remove('over');const f=e.dataTransfer.files[0];if(f)extractPdf(new Uint8Array(await f.arrayBuffer()),f.name);});
+  fin.addEventListener('change',async()=>{const f=fin.files[0];if(f)extractPdf(new Uint8Array(await f.arrayBuffer()),f.name);});
+  $('#bsSample').addEventListener('click',()=>extractPdf(makeSampleBankPdf(),'sample-hk-bank-statement.pdf'));
+  ['bsProfile','bsYear'].forEach(id=>$('#'+id).addEventListener('change',()=>{if(lastBytes)extractPdf(lastBytes,lastName+'.pdf');}));
+  $('#bsAddRow').addEventListener('click',()=>{state.transactions.push({date:new Date().toISOString().slice(0,10),description:'',debit:0,credit:0,balance:null,reconciled:null});recomputeAndRender();});
+  $('#bsDlStd').addEventListener('click',()=>download(`${lastName}.csv`,window.wand.bank.toCsv(state.transactions,{format:'standard',bom:true}),'text/csv;charset=utf-8'));
+  $('#bsDlQb').addEventListener('click',()=>download(`${lastName}-quickbooks.csv`,window.wand.bank.toCsv(state.transactions,{format:'quickbooks',bom:true}),'text/csv;charset=utf-8'));
+  $('#bsCopyCsv').addEventListener('click',()=>copyText(window.wand.bank.toCsv(state.transactions,{format:'standard',bom:false})));
+  $('#bsCopyTsv').addEventListener('click',()=>{
+    const lines=['Date\tDescription\tDebit\tCredit\tBalance',...state.transactions.map(t=>`${t.date}\t${String(t.description||'').replace(/\t/g,' ')}\t${t.debit||''}\t${t.credit||''}\t${t.balance??''}`)];
+    copyText(lines.join('\n'));
   });
 };
 

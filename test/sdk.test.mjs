@@ -181,7 +181,57 @@ assert.deepEqual(await wand.manifest.decodeLink(compressed), sampleManifest);
 assert.deepEqual(await wand.manifest.decodeLink(wand.manifest.encodeRecipe(sampleManifest)), sampleManifest);
 
 const sdkSrc = fs.readFileSync(path.join(root, 'public/assets/wand-sdk.js'), 'utf8');
-assert.ok(!/libheif|heic-to|ffmpeg|pdfjs/i.test(sdkSrc), 'MIT wand-sdk.js must remain zero-dep and free of LGPL/GPL/PDF decoders');
+assert.ok(!/libheif|heic-to|ffmpeg|pdfjs|pdf-lib/i.test(sdkSrc), 'MIT wand-sdk.js must remain zero-dep and free of LGPL/GPL/PDF decoders');
+
+// 8c. Barcode encoder & SVG tests
+const c128 = wand.barcode.encode('WAND-001', 'code128');
+assert.equal(c128.format, 'code128');
+assert.ok(/^[01]+$/.test(c128.modules) && c128.modules.length > 60, 'Invalid Code 128 modules');
+const c128Svg = wand.barcode.toSvg('WAND-001', { format: 'code128', title: 'Test SKU' });
+assert.ok(c128Svg.includes('<svg') && c128Svg.includes('<rect') && c128Svg.includes('Test SKU'), 'Invalid Code 128 SVG');
+
+const ean = wand.barcode.encode('489123456789', 'ean13');
+assert.equal(ean.value, '4891234567898', 'EAN-13 check digit mismatch');
+assert.equal(ean.modules.length, 95, 'EAN-13 must be 95 modules');
+assert.throws(() => wand.barcode.encode('4891234567890', 'ean13'), /check digit/i);
+
+const upc = wand.barcode.encode('03600029145', 'upca');
+assert.equal(upc.value, '036000291452', 'UPC-A check digit mismatch');
+assert.equal(upc.modules.length, 95, 'UPC-A must be 95 modules');
+
+const c39 = wand.barcode.encode('INV-2026', 'code39');
+assert.ok(/^[01]+$/.test(c39.modules) && c39.modules.length > 50, 'Invalid Code 39 modules');
+const itf = wand.barcode.encode('12345', 'itf');
+assert.equal(itf.value, '012345', 'ITF odd digit padding failed');
+
+// 8d. Bank statement row parser & CSV exporter tests
+const sampleRows = [
+  { page: 1, y: 735, cells: [{ x: 45, text: 'Date' }, { x: 120, text: 'Description' }, { x: 345, text: 'Withdrawal' }, { x: 430, text: 'Deposit' }, { x: 510, text: 'Balance' }] },
+  { page: 1, y: 712, cells: [{ x: 45, text: 'Opening Balance' }, { x: 502, text: '25,000.00' }] },
+  { page: 1, y: 688, cells: [{ x: 45, text: '02 Nov' }, { x: 120, text: 'SUPERMARKET HK' }, { x: 352, text: '450.50' }, { x: 502, text: '24,549.50' }] },
+  { page: 1, y: 664, cells: [{ x: 45, text: '08 Nov' }, { x: 120, text: 'MTR CORP' }, { x: 352, text: '120.00' }, { x: 502, text: '24,429.50' }] },
+  { page: 1, y: 650, cells: [{ x: 120, text: 'REF #8821' }] },
+  { page: 1, y: 620, cells: [{ x: 45, text: '15 Nov' }, { x: 120, text: 'PAYROLL =ACME' }, { x: 422, text: '32,000.00' }, { x: 502, text: '56,429.50' }] },
+];
+const parsedStmt = wand.bank.parseRows(sampleRows, { profile: 'hk', year: 2026 });
+assert.equal(parsedStmt.openingBalance, 25000);
+assert.equal(parsedStmt.closingBalance, 56429.5);
+assert.equal(parsedStmt.summary.count, 3);
+assert.equal(parsedStmt.summary.mismatchCount, 0);
+assert.ok(parsedStmt.transactions[1].description.includes('REF #8821'), 'Multi-line continuation merge failed');
+assert.equal(parsedStmt.transactions[2].credit, 32000);
+
+const euParsed = wand.bank.parseRows([
+  { page: 1, y: 700, cells: [{ x: 40, text: '2026-11-01' }, { x: 140, text: 'BERLIN CAFE' }, { x: 380, text: '-12,50' }, { x: 490, text: '1.234,56' }] },
+], { profile: 'eu', year: 2026 });
+assert.equal(euParsed.transactions[0].debit, 12.5);
+assert.equal(euParsed.transactions[0].balance, 1234.56);
+
+const csvStd = wand.bank.toCsv([{ date: '2026-11-15', description: '=SUM(A1)', debit: 0, credit: 32000, balance: 56429.5 }], { format: 'standard', bom: true });
+assert.ok(csvStd.startsWith('\uFEFFDate,Description,Debit,Credit,Balance'), 'Standard CSV BOM header missing');
+assert.ok(csvStd.includes("'=SUM(A1)"), 'CSV Excel formula escaping failed');
+const csvQb = wand.bank.toCsv([{ date: '2026-11-02', description: 'Coffee', debit: 45.5, credit: 0, balance: 100 }], { format: 'quickbooks', bom: false });
+assert.ok(csvQb.includes('2026-11-02,Coffee,-45.50'), 'QuickBooks signed CSV failed');
 
 // 8b. htmlToMarkdown & estimateTokens unit + pipeline tests
 const mdOut = wand.text.htmlToMarkdown('<nav>Skip me</nav><main><h1>Hello &amp; Welcome</h1><p><strong>Bold</strong> and <em>italic</em> <a href="https://example.com">link</a></p><ul><li>One</li><li>Two</li></ul><table><tr><th>A</th><th>B</th></tr><tr><td>1</td><td>2</td></tr></table><script>alert(1)</script></main><footer>Bye</footer>');
@@ -230,10 +280,12 @@ for (const alt of ['tinypng', 'cyberchef', 'it-tools']) {
   assert.ok(fs.existsSync(path.join(root, 'dist/alternatives', alt, 'index.html')), `Missing /alternatives/${alt}/`);
   assert.ok(sitemap.includes(`/alternatives/${alt}/`), `Missing /alternatives/${alt}/ in sitemap.xml`);
 }
-for (const slug of ['pdf-merge-split', 'heic-converter', 'pii-redactor', 'image-resizer-cropper', 'image-ocr', 'doc-to-markdown', 'llm-token-counter', 'pdf-to-images', 'zip-tool', 'video-to-mp3']) {
+for (const slug of ['pdf-merge-split', 'heic-converter', 'pii-redactor', 'image-resizer-cropper', 'image-ocr', 'doc-to-markdown', 'llm-token-counter', 'pdf-to-images', 'zip-tool', 'video-to-mp3', 'pdf-sign-watermark', 'images-to-pdf', 'barcode-labels', 'hk-id-watermark', 'bank-statement-csv']) {
   assert.ok(fs.existsSync(path.join(root, 'dist/tools', slug, 'index.html')), `Missing /tools/${slug}/`);
   assert.ok(sitemap.includes(`/tools/${slug}/`), `Missing /tools/${slug}/ in sitemap.xml`);
 }
+const hkHtml = fs.readFileSync(path.join(root, 'dist/collections/hk/index.html'), 'utf8');
+assert.ok(hkHtml.includes('hk-id-watermark'), 'HK collection missing hk-id-watermark');
 
 for (const iconFile of ['favicon.ico', 'favicon.svg', 'favicon-48x48.png', 'favicon-96x96.png', 'apple-touch-icon.png', 'icon-192.png', 'icon-512.png']) {
   assert.ok(fs.existsSync(path.join(root, 'dist', iconFile)), `Missing dist/${iconFile}`);

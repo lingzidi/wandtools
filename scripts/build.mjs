@@ -50,6 +50,7 @@ export const TOOLS = [
 ['contrast-tailwind','WCAG Contrast & Tailwind Matcher','Design','AA','Check WCAG AA/AAA contrast & match nearest Tailwind color','Compute exact WCAG 2.1 contrast ratios for normal and large text, and find the closest Tailwind CSS palette shade for any HEX color.','wcag contrast checker,tailwind color matcher,accessibility contrast'],
 ['code-screenshot','Code Screenshot Studio','Design','</>', 'Create Ray.so-style code screenshots with gradients & PNG export','Turn code snippets into crisp, syntax-highlighted Retina PNG images with macOS window chrome, custom gradient themes, and padding — 100% locally on Canvas.','code screenshot,ray.so alternative,carbon code image,code to png'],
 ['gradient-generator','CSS Gradient Generator','Design','▦','Build linear gradients and copy the CSS','Pick two or more colors, set the angle, preview live and copy production-ready CSS.','css gradient generator,linear gradient'],
+['barcode-labels','Barcode Generator + Labels','Design','|||','Generate Code 128, EAN-13, UPC-A, Code 39 & printable A4/thermal label sheets','Create scannable SVG/PNG barcodes and design batch A4, Avery 5160, or 50×30mm thermal sticker sheets from a SKU list with direct Print & PDF export — 100% local.','barcode generator,ean13 generator,code 128 barcode,barcode label sheet print,sku label pdf'],
 ['image-compressor','Image Compressor (Local TinyPNG)','Image','▣','True PNG-8 quantization, JPEG/WebP, split compare & target KB','Shrink PNGs by 50–75% using local Median-Cut PNG-8 quantization, or compress JPEG/WebP to a target KB with a Before/After split slider and batch ZIP download.','tinypng alternative,png compressor,image compressor,compress to target kb,offline tinypng'],
 ['image-to-base64','Image to Base64','Image','b64','Turn an image into a data URI','Convert an image file to a Base64 data URI for embedding in HTML or CSS, with size reporting.','image to base64,data uri'],
 ['favicon-generator','Favicon Generator','Image','★','Make favicons from text or emoji','Design a simple favicon from a letter or emoji and download 512, 192, 180, 32 and 16 pixel PNGs.','favicon generator,icon generator'],
@@ -60,6 +61,9 @@ export const TOOLS = [
 ['image-ocr','Image to Text (OCR)','Image','OCR','Extract text from screenshots & photos (EN / 繁中 / 简中 / 日文)','Run local browser OCR powered by Tesseract.js with clipboard paste (Ctrl+V), Traditional Chinese (chi_tra) support, and optional contrast pre-processing. Images never leave your device.','image to text,ocr online,traditional chinese ocr,繁體中文 ocr,tesseract browser'],
 ['pdf-merge-split','PDF Merge & Split','PDF','PDF','Merge, split & extract PDF pages locally','Combine multiple PDFs, reorder files, extract specific page ranges (e.g. 1-3, 5), or split pages into a ZIP — powered locally by pdf-lib with zero uploads.','pdf merge,pdf split,extract pdf pages,local pdf tool,offline pdf combiner'],
 ['pdf-to-images','PDF to Images','PDF','IMG','Render PDF pages to PNG, JPEG or WebP locally (+ ZIP)','Convert PDF pages into crisp PNG, JPEG, or WebP images at 1×/2×/3× resolution using local PDF.js canvas rendering, with page-range filtering and one-click ZIP download.','pdf to png,pdf to jpg,pdf to images,convert pdf to image offline,pdf page renderer'],
+['pdf-sign-watermark','Sign PDF & Watermark','PDF','SIGN','Draw or type signatures & add diagonal/tiled watermarks to PDFs locally','Sign contracts and stamp English or Chinese watermarks onto PDF pages right in your browser with drag-to-place positioning — powered locally by pdf-lib & PDF.js with zero uploads.','sign pdf online locally,pdf watermark,add signature to pdf offline,confidential pdf watermark,sign contract browser'],
+['images-to-pdf','Images to PDF','PDF','I→P','Combine PNG, JPG & WebP photos into one PDF locally','Batch-convert and reorder PNG, JPEG, WebP, or BMP images into a single A4, US Letter, or fit-to-image PDF with rotation and margin controls — zero uploads.','images to pdf,jpg to pdf offline,png to pdf converter,combine photos to pdf,local image to pdf'],
+['bank-statement-csv','Bank Statement PDF to CSV','PDF','CSV','Convert bank statement PDFs to Excel/QuickBooks CSV with balance check','Extract transaction tables from HSBC, Hang Seng, BOCHK, Chase, or international bank statement PDFs locally via PDF.js, verify running balances, edit rows inline, and export Excel UTF-8 or QuickBooks CSV.','bank statement pdf to csv,convert bank statement to excel,hsbc pdf to csv,local bank statement parser,pdf statement extractor'],
 ['video-to-mp3','Video to MP3 / Extract Audio','Media','MP3','Extract MP3, WAV, M4A or OGG audio from video via FFmpeg WASM','Extract audio from MP4, MOV, WebM, or MKV videos locally in your browser using single-threaded FFmpeg.wasm inside a Web Worker — choose MP3 bitrate, lossless WAV, trim range, or instant stream copy with zero uploads.','video to mp3,extract audio from video,mp4 to mp3 offline,ffmpeg wasm,video to wav'],
 ['pipeline-builder','Pipeline Builder','Builder','🧱','Stack primitives & sandboxed JS into reusable workflows','Combine text, image, and zero-trust sandboxed JS transforms into reusable workflows. Save locally, publish to Community, or share via a stateless compressed URL.','pipeline builder,tool chaining,workflow builder,cyberchef alternative,programmable workbench'],
 ['unit-converter','Unit Converter','Calculator','⇄','Length, weight, temperature, area, data and more','Convert between metric and imperial units across eight categories.','unit converter,metric imperial converter'],
@@ -72,6 +76,7 @@ export const TOOLS = [
 ['hkid-checker','HKID Check Digit Tool','Hong Kong','HK','Validate a Hong Kong ID check digit locally','Check whether a Hong Kong identity card number has a valid check digit, or compute the check digit for a body number. The number never leaves your device.','hkid checker,香港身份證,身份證校驗碼'],
 ['chinese-amount','Chinese Amount in Words','Hong Kong','圓','港幣金額大寫 — amounts in formal Chinese','Convert a numeric amount into formal Chinese financial characters (壹、貳、參…), as used on Hong Kong cheques and contracts.','金額大寫,港幣大寫,中文大寫數字'],
 ['lunar-calendar','Lunar Calendar Converter','Hong Kong','農','公曆 ⇄ 農曆 — Gregorian to Chinese lunar date','Convert any Gregorian date to the Chinese lunar calendar, with zodiac year and weekday.','農曆轉換,lunar calendar,西曆轉農曆'],
+['hk-id-watermark','ID Card Watermark & Redactor (HK)','Hong Kong','證','身份證影印加水印遮號碼 — local privacy watermark, redaction & EXIF strip','Add bilingual purpose watermarks (僅供租樓／銀行／求職用途), draw irreversible black/mosaic redaction boxes over HKID digits or photo, strip EXIF/GPS metadata, and export B&W A4 copy locally.','香港身份證加水印,身份證影印水印,hkid watermark,id card redactor,遮號碼,香港身份證副本'],
 ['pomodoro-timer','Pomodoro Timer','Life','🍅','25-minute focus sessions with breaks','A simple focus timer using the Pomodoro technique, with session counting and a gentle completion chime.','pomodoro timer,focus timer'],
 ['random-picker','Random Picker & Teams','Life','🎲','Pick winners or split into teams fairly','Paste a list of names to pick random winners or divide everyone into balanced teams, using secure randomness.','random picker,random name picker,team generator'],
 ['metronome','Metronome','Life','♩','Accurate tempo from 30 to 240 BPM','A Web Audio metronome with tap tempo, time signatures and an accented downbeat for practice.','metronome,bpm,tap tempo'],
@@ -286,15 +291,15 @@ ${FOOTER}`;
 function hkCollectionPage() {
   const url = `${SITE}/collections/hk/`;
   return head({
-    title: 'Hong Kong Utilities — HKID, Cheque Chinese Amount & Lunar Calendar | WandTools',
-    desc: 'Local-first Hong Kong utilities: HKID check digit validator, formal Chinese cheque amount converter (港幣金額大寫), and Gregorian-to-Lunar calendar converter.',
+    title: 'Hong Kong Utilities — ID Watermark, HKID, Cheque Amount & Lunar | WandTools',
+    desc: 'Local-first Hong Kong utilities: ID card watermark & redactor (身份證加水印遮號碼), HKID check digit validator, formal Chinese cheque amount (港幣金額大寫), and Lunar calendar converter.',
     url,
   }) + `<body>
 ${header()}
 <main class="tool-main" style="max-width:980px">
 <nav class="crumbs" aria-label="Breadcrumb"><a href="/">Workbench</a> › <span>Regional Collections</span> › <span>Hong Kong</span></nav>
 <h1 style="margin:12px 0 8px;font-size:clamp(30px,5vw,44px);letter-spacing:-.02em">Hong Kong Utilities</h1>
-<p style="color:var(--muted);font-size:17px;max-width:740px">Dedicated local-first utilities for Hong Kong daily workflows — HKID check digits, formal Chinese financial characters (港幣金額大寫), and Lunar calendar conversion. Everything computes on your device; sensitive numbers never leave your browser.</p>
+<p style="color:var(--muted);font-size:17px;max-width:740px">Dedicated local-first utilities for Hong Kong daily workflows — ID card watermark &amp; redactor (身份證影印加水印遮號碼), HKID check digits, formal Chinese financial characters (港幣金額大寫), and Lunar calendar conversion. Everything computes on your device; sensitive numbers and ID photos never leave your browser.</p>
 <div class="grid" style="margin-top:24px">
 ${HK_TOOLS.map(t => toolCard(t)).join('\n')}
 </div>
@@ -446,7 +451,7 @@ await copyFile(path.join(root, 'public', 'assets', 'wand-sdk.js'), path.join(pkg
 await copyFile(path.join(root, 'LICENSE-sdk'), path.join(pkgDir, 'LICENSE'));
 
 // Generate offline-first PWA Service Worker
-const swCache = `wandtools-v9-${TODAY}`;
+const swCache = `wandtools-v10-${TODAY}`;
 const swUrls = ['/', '/trials/', '/community/', '/sdk/', '/embed/', '/tools/pipeline-builder/', `/assets/style.css?v=${H.css}`, `/assets/wand-sdk.js?v=${H.sdk}`, `/assets/app.js?v=${H.app}`, '/assets/wand-sdk.js', '/favicon.ico', '/favicon.svg', '/manifest.webmanifest'];
 await writeFile(path.join(dist, 'sw.js'), `const CACHE = ${JSON.stringify(swCache)};
 const CORE = ${JSON.stringify(swUrls)};

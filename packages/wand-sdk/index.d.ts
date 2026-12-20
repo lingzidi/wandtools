@@ -124,6 +124,19 @@ export interface WandSDK {
       segments: Array<{ text: string; tokens: number }>;
     };
   };
+  barcode: {
+    encode(value: string, format?: 'code128' | 'ean13' | 'upca' | 'code39' | 'itf'): { format: string; value: string; display: string; modules: string };
+    toSvg(value: string, opts?: { format?: string; barWidth?: number; height?: number; quietZone?: number; showText?: boolean; fg?: string; bg?: string; title?: string; subtitle?: string }): string;
+  };
+  bank: {
+    parseRows(rows: Array<{ page?: number; y?: number; cells: Array<{ x: number; text: string; w?: number }> }>, opts?: { profile?: 'auto' | 'hk' | 'us_uk' | 'eu'; year?: number }): {
+      openingBalance: number | null;
+      closingBalance: number | null;
+      transactions: Array<{ date: string; description: string; debit: number; credit: number; balance: number | null; page: number; reconciled: boolean | null }>;
+      summary: { count: number; totalDebit: number; totalCredit: number; net: number; mismatchCount: number };
+    };
+    toCsv(transactions: Array<{ date: string; description: string; debit: number; credit: number; balance: number | null }>, opts?: { format?: 'standard' | 'quickbooks'; bom?: boolean; safeExcel?: boolean }): string;
+  };
   export: {
     toStandaloneHtml(manifest: WandManifest, sdkSource: string): string;
   };

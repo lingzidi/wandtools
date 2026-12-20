@@ -1308,6 +1308,409 @@ function estimateTokens(input) {
   return { chars, words, lines, bytes, cjkChars, o200k, cl100k, claude, gemini, segments };
 }
 
+/* ---------- 0m. Pure-JS 1D Barcode Encoder & SVG Renderer ---------- */
+const C128_PATTERNS = [
+  '212222','222122','222221','121223','121322','131222','122213','122312','132212','221213',
+  '221312','231212','112232','122132','122231','113222','123122','123221','223211','221132',
+  '221231','213212','223112','312131','311222','321122','321221','312212','322112','322211',
+  '212123','212321','232121','111323','131123','131321','112313','132113','132311','211313',
+  '231113','231311','112133','112331','132131','113123','113321','133121','313121','211331',
+  '231131','213113','213311','213131','311123','311321','331121','312113','312311','332111',
+  '314111','221411','431111','111224','111422','121124','121421','141122','141221','112214',
+  '112412','122114','122411','142112','142211','241211','221114','413111','241112','134111',
+  '111242','121142','121241','114212','124112','124211','411212','421112','421211','212141',
+  '214121','412121','111143','111341','131141','114113','114311','411113','411311','113141',
+  '114131','311141','411131','211412','211214','211232','2331112'
+];
+const widthsToBits = w => {
+  let out = '';
+  for (let i = 0; i < w.length; i++) out += (i % 2 === 0 ? '1' : '0').repeat(Number(w[i]));
+  return out;
+};
+const EAN_L = ['0001101','0011001','0010011','0111101','0100011','0110001','0101111','0111011','0110111','0001011'];
+const EAN_G = ['0100111','0110011','0011011','0100001','0011101','0111001','0000101','0010001','0001001','0010111'];
+const EAN_R = ['1110010','1100110','1101100','1000010','1011100','1001110','1010000','1000100','1001000','1110100'];
+const EAN_PARITY = ['LLLLLL','LLGLGG','LLGGLG','LLGGGL','LGLLGG','LGGLLG','LGGGLL','LGLGLG','LGLGGL','LGGLGL'];
+const C39_MAP = {
+  '0':'nnnwwnwnn','1':'wnnwnnnnw','2':'nnwwnnnnw','3':'wnwwnnnnn','4':'nnnwwnnnw','5':'wnnwwnnnn',
+  '6':'nnwwwnnnn','7':'nnnwnnwnw','8':'wnnwnnwnn','9':'nnwwnnwnn','A':'wnnnnwnnw','B':'nnwnnwnnw',
+  'C':'wnwnnwnnn','D':'nnnnwwnnw','E':'wnnnwwnnn','F':'nnwnwwnnn','G':'nnnnnwwnw','H':'wnnnnwwnn',
+  'I':'nnwnnwwnn','J':'nnnnwwwnn','K':'wnnnnnnww','L':'nnwnnnnww','M':'wnwnnnnwn','N':'nnnnwnnww',
+  'O':'wnnnwnnwn','P':'nnwnwnnwn','Q':'nnnnnnwww','R':'wnnnnnwwn','S':'nnwnnnwwn','T':'nnnnwnwwn',
+  'U':'wwnnnnnnw','V':'nwwnnnnnw','W':'wwwnnnnnn','X':'nwnnwnnnw','Y':'wwnnwnnnn','Z':'nwwnwnnnn',
+  '-':'nwnnnnwnw','.':'wwnnnnwnn',' ':'nwwnnnwnn','$':'nwnwnwnnn','/':'nwnwnnnwn','+':'nwnnnwnwn',
+  '%':'nnnwnwnwn','*':'nwnnwnwnn'
+};
+const ITF_MAP = ['nnwwn','wnnnw','nwnnw','wwnnn','nnwnw','wnwnn','nwwnn','nnnww','wnnwn','nwnwn'];
+
+function ean13CheckDigit(d12) {
+  let sum = 0;
+  for (let i = 0; i < 12; i++) sum += Number(d12[i]) * (i % 2 === 0 ? 1 : 3);
+  return String((10 - (sum % 10)) % 10);
+}
+function upcaCheckDigit(d11) {
+  let sum = 0;
+  for (let i = 0; i < 11; i++) sum += Number(d11[i]) * (i % 2 === 0 ? 3 : 1);
+  return String((10 - (sum % 10)) % 10);
+}
+function encodeEan13Bits(d13) {
+  const parity = EAN_PARITY[Number(d13[0])];
+  let bits = '101';
+  for (let i = 1; i <= 6; i++) {
+    const dig = Number(d13[i]);
+    bits += parity[i - 1] === 'L' ? EAN_L[dig] : EAN_G[dig];
+  }
+  bits += '01010';
+  for (let i = 7; i <= 12; i++) bits += EAN_R[Number(d13[i])];
+  return bits + '101';
+}
+
+function encodeBarcode(value, format = 'code128') {
+  const fmt = String(format || 'code128').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const raw = String(value ?? '');
+  if (!raw.length) throw new Error('Barcode value is empty.');
+
+  if (fmt === 'code128') {
+    const codes = [104]; // Start B
+    for (let i = 0; i < raw.length; i++) {
+      const ch = raw.charCodeAt(i);
+      if (ch < 32 || ch > 126) throw new Error('Code 128 B supports printable ASCII characters (32–126).');
+      codes.push(ch - 32);
+    }
+    let check = codes[0];
+    for (let i = 1; i < codes.length; i++) check += codes[i] * i;
+    codes.push(check % 103);
+    codes.push(106); // Stop
+    return { format: 'code128', value: raw, display: raw, modules: codes.map(c => widthsToBits(C128_PATTERNS[c])).join('') };
+  }
+
+  if (fmt === 'ean13') {
+    const digits = raw.replace(/\s+/g, '');
+    if (!/^\d{12,13}$/.test(digits)) throw new Error('EAN-13 requires 12 digits (auto check digit) or 13 digits.');
+    const d12 = digits.slice(0, 12);
+    const cd = ean13CheckDigit(d12);
+    if (digits.length === 13 && digits[12] !== cd) throw new Error(`Invalid EAN-13 check digit (expected ${cd}, got ${digits[12]}).`);
+    const full = d12 + cd;
+    return { format: 'ean13', value: full, display: `${full[0]} ${full.slice(1, 7)} ${full.slice(7)}`, modules: encodeEan13Bits(full) };
+  }
+
+  if (fmt === 'upca') {
+    const digits = raw.replace(/\s+/g, '');
+    if (!/^\d{11,12}$/.test(digits)) throw new Error('UPC-A requires 11 digits (auto check digit) or 12 digits.');
+    const d11 = digits.slice(0, 11);
+    const cd = upcaCheckDigit(d11);
+    if (digits.length === 12 && digits[11] !== cd) throw new Error(`Invalid UPC-A check digit (expected ${cd}, got ${digits[11]}).`);
+    const full = d11 + cd;
+    return { format: 'upca', value: full, display: `${full[0]} ${full.slice(1, 6)} ${full.slice(6, 11)} ${full[11]}`, modules: encodeEan13Bits('0' + full) };
+  }
+
+  if (fmt === 'code39') {
+    const up = raw.toUpperCase();
+    for (const ch of up) {
+      if (!C39_MAP[ch] || ch === '*') throw new Error(`Code 39 does not support character "${ch}".`);
+    }
+    const seq = '*' + up + '*';
+    let bits = '';
+    for (let i = 0; i < seq.length; i++) {
+      const pat = C39_MAP[seq[i]];
+      for (let j = 0; j < 9; j++) bits += (j % 2 === 0 ? '1' : '0').repeat(pat[j] === 'w' ? 3 : 1);
+      if (i < seq.length - 1) bits += '0';
+    }
+    return { format: 'code39', value: up, display: up, modules: bits };
+  }
+
+  if (fmt === 'itf') {
+    let digits = raw.replace(/\s+/g, '');
+    if (!/^\d+$/.test(digits)) throw new Error('ITF (Interleaved 2 of 5) supports digits only.');
+    if (digits.length % 2 === 1) digits = '0' + digits;
+    let bits = '1010';
+    for (let i = 0; i < digits.length; i += 2) {
+      const bPat = ITF_MAP[Number(digits[i])];
+      const sPat = ITF_MAP[Number(digits[i + 1])];
+      for (let j = 0; j < 5; j++) {
+        bits += '1'.repeat(bPat[j] === 'w' ? 3 : 1);
+        bits += '0'.repeat(sPat[j] === 'w' ? 3 : 1);
+      }
+    }
+    bits += '11101';
+    return { format: 'itf', value: digits, display: digits, modules: bits };
+  }
+
+  throw new Error(`Unsupported barcode format "${format}".`);
+}
+
+function barcodeToSvg(value, opts = {}) {
+  const cfg = {
+    format: 'code128', barWidth: 2, height: 70, quietZone: 10,
+    showText: true, fg: '#000000', bg: '#ffffff', title: '', subtitle: '',
+    ...opts,
+  };
+  const enc = encodeBarcode(value, cfg.format);
+  const bw = Math.max(0.5, Number(cfg.barWidth) || 2);
+  const bh = Math.max(20, Number(cfg.height) || 70);
+  const qz = Math.max(0, Number(cfg.quietZone) ?? 10) * bw;
+  const topPad = (cfg.title ? 18 : 8) + (cfg.subtitle ? 13 : 0);
+  const botPad = cfg.showText ? 20 : 8;
+  const w = Math.ceil(enc.modules.length * bw + qz * 2);
+  const h = Math.ceil(topPad + bh + botPad);
+
+  const rects = [];
+  let i = 0;
+  while (i < enc.modules.length) {
+    if (enc.modules[i] === '1') {
+      const start = i;
+      while (i < enc.modules.length && enc.modules[i] === '1') i++;
+      const x = (qz + start * bw).toFixed(2).replace(/\.00$/, '');
+      const rw = ((i - start) * bw).toFixed(2).replace(/\.00$/, '');
+      rects.push(`<rect x="${x}" y="${topPad}" width="${rw}" height="${bh}"/>`);
+    } else i++;
+  }
+
+  const cx = (w / 2).toFixed(1).replace(/\.0$/, '');
+  const parts = [`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}">`];
+  if (cfg.bg && cfg.bg !== 'transparent') parts.push(`<rect width="${w}" height="${h}" fill="${esc(cfg.bg)}"/>`);
+  if (cfg.title) parts.push(`<text x="${cx}" y="14" text-anchor="middle" font-family="system-ui,-apple-system,sans-serif" font-size="11.5" font-weight="700" fill="${esc(cfg.fg)}">${esc(cfg.title)}</text>`);
+  if (cfg.subtitle) parts.push(`<text x="${cx}" y="${cfg.title ? 27 : 14}" text-anchor="middle" font-family="system-ui,-apple-system,sans-serif" font-size="10.5" font-weight="600" fill="${esc(cfg.fg)}">${esc(cfg.subtitle)}</text>`);
+  parts.push(`<g fill="${esc(cfg.fg)}">${rects.join('')}</g>`);
+  if (cfg.showText) parts.push(`<text x="${cx}" y="${topPad + bh + 14}" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="12" fill="${esc(cfg.fg)}">${esc(enc.display)}</text>`);
+  parts.push('</svg>');
+  return parts.join('');
+}
+
+/* ---------- 0n. Pure-JS Bank Statement Row Parser & CSV Exporter ---------- */
+const MONTH_IDX = { jan:1, feb:2, mar:3, apr:4, may:5, jun:6, jul:7, aug:8, sep:9, oct:10, nov:11, dec:12 };
+function normalizeBankDate(raw, defaultYear) {
+  const s = String(raw || '').trim();
+  let m;
+  if ((m = s.match(/^(\d{4})[\/-](\d{1,2})[\/-](\d{1,2})$/))) {
+    return `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`;
+  }
+  if ((m = s.match(/^(\d{1,2})[\/-](\d{1,2})[\/-](\d{2,4})$/))) {
+    const yr = m[3].length === 2 ? (Number(m[3]) >= 70 ? '19' + m[3] : '20' + m[3]) : m[3];
+    return `${yr}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+  }
+  if ((m = s.match(/^(\d{1,2})\s+([A-Za-z]{3})[a-z]*(?:\s+(\d{2,4}))?$/))) {
+    const mo = MONTH_IDX[m[2].toLowerCase()];
+    if (mo) {
+      const yr = m[3] ? (m[3].length === 2 ? '20' + m[3] : m[3]) : String(defaultYear);
+      return `${yr}-${String(mo).padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+    }
+  }
+  if ((m = s.match(/^([A-Za-z]{3})[a-z]*\s+(\d{1,2})(?:,?\s+(\d{2,4}))?$/))) {
+    const mo = MONTH_IDX[m[1].toLowerCase()];
+    if (mo) {
+      const yr = m[3] ? (m[3].length === 2 ? '20' + m[3] : m[3]) : String(defaultYear);
+      return `${yr}-${String(mo).padStart(2, '0')}-${m[2].padStart(2, '0')}`;
+    }
+  }
+  return s;
+}
+function parseBankAmount(raw, eu = false) {
+  let s = String(raw || '').trim();
+  if (!s) return null;
+  const orig = s;
+  let neg = false, tag = '';
+  if (/^\(.*\)$/.test(s)) { neg = true; s = s.slice(1, -1).trim(); }
+  if (/\bDR\b/i.test(s)) { tag = 'DR'; neg = true; s = s.replace(/\bDR\b/gi, '').trim(); }
+  if (/\bCR\b/i.test(s)) { tag = 'CR'; s = s.replace(/\bCR\b/gi, '').trim(); }
+  s = s.replace(/^(?:HK\$|US\$|CA\$|AU\$|S\$|HKD|USD|EUR|GBP|CNY|RMB|\$|€|£|¥)\s*/i, '').trim();
+  if (s.startsWith('-')) { neg = true; s = s.slice(1).trim(); }
+  else if (s.startsWith('+')) { s = s.slice(1).trim(); }
+  if (eu) {
+    if (!/^\d{1,3}(?:\.\d{3})*,\d{2}$|^\d+,\d{2}$/.test(s)) return null;
+    s = s.replace(/\./g, '').replace(',', '.');
+  } else {
+    if (!/^\d{1,3}(?:,\d{3})*\.\d{2}$|^\d+\.\d{2}$/.test(s)) return null;
+    s = s.replace(/,/g, '');
+  }
+  const n = Number(s);
+  if (!Number.isFinite(n)) return null;
+  return { value: neg ? -n : n, abs: n, neg, tag, raw: orig };
+}
+const round2 = n => Math.round(n * 100) / 100;
+
+function parseBankStatementRows(rows, opts = {}) {
+  const profile = opts.profile || 'auto';
+  const defaultYear = Number(opts.year) || new Date().getFullYear();
+  const isEu = profile === 'eu';
+  const dateLeadRe = /^(\d{4}[\/-]\d{1,2}[\/-]\d{1,2}|\d{1,2}[\/-]\d{1,2}[\/-]\d{2,4}|\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*(?:\s+\d{2,4})?|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{1,2}(?:,?\s+\d{2,4})?)\b/i;
+  const noiseRe = /^(?:page\s+\d+(?:\s+of\s+\d+)?|continued\b|statement\s+period|account\s+number|account\s+no|currency|branch|generated\s+on)/i;
+  const openRe = /(?:opening\s+balance|balance\s+brought\s+forward|b\/f\b|承前結餘|上期結餘)/i;
+  const closeRe = /(?:closing\s+balance|ending\s+balance|balance\s+carried\s+forward|c\/f\b|本期結餘|結存)/i;
+  const hdrDebitRe = /\b(?:debit|withdrawal|withdrawals|paid\s*out|dr)\b|支出|支取|提款/i;
+  const hdrCreditRe = /\b(?:credit|deposit|deposits|paid\s*in|cr)\b|存入|存款|入賬/i;
+  const hdrBalRe = /\b(?:balance|bal)\b|結餘|餘額/i;
+
+  const cols = { debitX: null, creditX: null, balX: null };
+  let openingBalance = null, closingBalance = null, prevBal = null;
+  const txns = [];
+
+  for (const row of rows || []) {
+    const cells = (row.cells || []).filter(c => c && String(c.text || '').trim()).map(c => ({
+      x: Number(c.x) || 0,
+      text: String(c.text).trim(),
+      w: Number(c.w) || 0,
+    })).sort((a, b) => a.x - b.x);
+    if (!cells.length) continue;
+    const joined = cells.map(c => c.text).join(' ').replace(/\s+/g, ' ').trim();
+    if (!joined) continue;
+
+    // Learn column positions from header rows
+    const hitsHeader = (hdrDebitRe.test(joined) ? 1 : 0) + (hdrCreditRe.test(joined) ? 1 : 0) + (hdrBalRe.test(joined) ? 1 : 0) + (/\bdate\b|日期/i.test(joined) ? 1 : 0);
+    if (hitsHeader >= 2 && !dateLeadRe.test(joined)) {
+      for (const c of cells) {
+        if (hdrDebitRe.test(c.text) && cols.debitX === null) cols.debitX = c.x;
+        else if (hdrCreditRe.test(c.text) && cols.creditX === null) cols.creditX = c.x;
+        else if (hdrBalRe.test(c.text) && cols.balX === null) cols.balX = c.x;
+      }
+      continue;
+    }
+
+    if (noiseRe.test(joined)) continue;
+
+    // Opening / Closing balance markers
+    const amtCells = [];
+    for (const c of cells) {
+      const parsed = parseBankAmount(c.text, isEu);
+      if (parsed) amtCells.push({ ...parsed, x: c.x });
+    }
+    if (openRe.test(joined)) {
+      if (amtCells.length) {
+        openingBalance = round2(amtCells[amtCells.length - 1].value);
+        prevBal = openingBalance;
+      }
+      continue;
+    }
+    if (closeRe.test(joined) && !/deposit|withdrawal/i.test(joined)) {
+      if (amtCells.length) closingBalance = round2(amtCells[amtCells.length - 1].value);
+      continue;
+    }
+
+    // Check if row starts with a transaction date
+    const dm = joined.match(dateLeadRe);
+    if (dm && amtCells.length) {
+      let dateStr = dm[1];
+      let descParts = [];
+      let usedDate = false;
+      for (const c of cells) {
+        if (amtCells.some(a => a.x === c.x && a.raw === c.text)) continue;
+        let t = c.text;
+        if (!usedDate) {
+          const cm = t.match(dateLeadRe);
+          if (cm) {
+            dateStr = cm[1];
+            t = t.slice(cm[0].length).trim();
+            usedDate = true;
+          }
+        }
+        if (t) descParts.push(t);
+      }
+      const normDate = normalizeBankDate(dateStr, defaultYear);
+      let debit = 0, credit = 0, balance = null;
+
+      if (amtCells.length >= 2) {
+        // Last amount is usually running balance if balX matches or >=2 amounts on statement
+        const last = amtCells[amtCells.length - 1];
+        const looksLikeBal = cols.balX !== null ? Math.abs(last.x - cols.balX) < 60 : true;
+        if (looksLikeBal) {
+          balance = round2(last.value);
+          const txAmts = amtCells.slice(0, -1);
+          for (const a of txAmts) {
+            if (cols.debitX !== null && cols.creditX !== null) {
+              if (Math.abs(a.x - cols.debitX) <= Math.abs(a.x - cols.creditX)) debit += a.abs;
+              else credit += a.abs;
+            } else if (a.neg || a.tag === 'DR') debit += a.abs;
+            else if (a.tag === 'CR') credit += a.abs;
+            else if (prevBal !== null && Math.abs((prevBal - a.abs) - balance) < 0.03) debit += a.abs;
+            else if (prevBal !== null && Math.abs((prevBal + a.abs) - balance) < 0.03) credit += a.abs;
+            else debit += a.abs;
+          }
+        } else {
+          for (const a of amtCells) {
+            if (a.neg || a.tag === 'DR') debit += a.abs;
+            else credit += a.abs;
+          }
+        }
+      } else {
+        const a = amtCells[0];
+        if (cols.debitX !== null && cols.creditX !== null) {
+          if (Math.abs(a.x - cols.debitX) <= Math.abs(a.x - cols.creditX)) debit = a.abs;
+          else credit = a.abs;
+        } else if (a.neg || a.tag === 'DR') debit = a.abs;
+        else credit = a.abs;
+      }
+
+      debit = round2(debit);
+      credit = round2(credit);
+      let reconciled = null;
+      if (balance !== null && prevBal !== null) {
+        const expected = round2(prevBal + credit - debit);
+        reconciled = Math.abs(expected - balance) <= 0.02;
+        if (!reconciled && debit > 0 && credit === 0 && Math.abs(round2(prevBal + debit) - balance) <= 0.02) {
+          credit = debit; debit = 0; reconciled = true;
+        } else if (!reconciled && credit > 0 && debit === 0 && Math.abs(round2(prevBal - credit) - balance) <= 0.02) {
+          debit = credit; credit = 0; reconciled = true;
+        }
+      }
+      if (balance !== null) prevBal = balance;
+      txns.push({
+        date: normDate,
+        description: descParts.join(' ').replace(/\s+/g, ' ').trim(),
+        debit, credit, balance,
+        page: row.page || 1,
+        reconciled,
+      });
+      continue;
+    }
+
+    // Continuation line for previous transaction description
+    if (txns.length && amtCells.length === 0 && joined.length < 140 && !/^(?:date|particulars|description)\b/i.test(joined)) {
+      txns[txns.length - 1].description = (txns[txns.length - 1].description + ' ' + joined).trim();
+    }
+  }
+
+  const totalDebit = round2(txns.reduce((a, t) => a + (t.debit || 0), 0));
+  const totalCredit = round2(txns.reduce((a, t) => a + (t.credit || 0), 0));
+  const mismatchCount = txns.filter(t => t.reconciled === false).length;
+  return {
+    openingBalance,
+    closingBalance: closingBalance !== null ? closingBalance : (txns.length ? txns[txns.length - 1].balance : null),
+    transactions: txns,
+    summary: { count: txns.length, totalDebit, totalCredit, net: round2(totalCredit - totalDebit), mismatchCount },
+    detectedColumns: cols,
+  };
+}
+
+function bankTransactionsToCsv(transactions, opts = {}) {
+  const cfg = { format: 'standard', bom: true, safeExcel: true, ...opts };
+  const cell = v => {
+    let s = v === null || v === undefined ? '' : String(v);
+    if (cfg.safeExcel && typeof v === 'string' && /^[=+\-@\t\r]/.test(s)) s = "'" + s;
+    return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const numStr = n => (n === null || n === undefined || n === 0) ? '' : Number(n).toFixed(2);
+  let lines;
+  if (cfg.format === 'quickbooks') {
+    lines = ['Date,Description,Amount'];
+    for (const t of transactions || []) {
+      const amt = round2((Number(t.credit) || 0) - (Number(t.debit) || 0));
+      lines.push([cell(t.date), cell(t.description), amt.toFixed(2)].join(','));
+    }
+  } else {
+    lines = ['Date,Description,Debit,Credit,Balance'];
+    for (const t of transactions || []) {
+      lines.push([
+        cell(t.date),
+        cell(t.description),
+        numStr(t.debit),
+        numStr(t.credit),
+        t.balance === null || t.balance === undefined ? '' : Number(t.balance).toFixed(2),
+      ].join(','));
+    }
+  }
+  return (cfg.bom ? '\uFEFF' : '') + lines.join('\r\n');
+}
+
 /* ---------- 1. Standard Text Primitives ---------- */
 const TEXT_BLOCKS = {
   'trim':{name:'Trim lines',fn:t=>t.split('\n').map(l=>l.trim()).join('\n')},
@@ -1810,6 +2213,8 @@ const wand = {
   sql: { format: formatSql, minify: minifySql },
   x509: { parsePem: parseX509Pem },
   text: { inspectInvisible: inspectInvisibleChars, stripInvisible: stripInvisibleChars, redactPii, htmlToMarkdown, estimateTokens },
+  barcode: { encode: encodeBarcode, toSvg: barcodeToSvg },
+  bank: { parseRows: parseBankStatementRows, toCsv: bankTransactionsToCsv },
   export: { toStandaloneHtml },
   util: { b64enc, b64dec, toBase64Url, fromBase64Url },
   sandbox: {
