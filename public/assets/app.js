@@ -1506,111 +1506,206 @@ IMPL['metronome']=()=>{
 
 /* ---------- background remover + format converter ---------- */
 IMPL['background-remover']=()=>{
-  fileDrop(async file=>{
+  const IMGLY_CDNS=[
+    'https://cdn.jsdelivr.net/npm/@imgly/background-removal@1.7.0/+esm',
+    'https://esm.sh/@imgly/background-removal@1.7.0'
+  ];
+  let imglyMod=null;
+  const ensureImgly=async()=>{
+    if(imglyMod)return imglyMod;
+    let lastErr;
+    for(const u of IMGLY_CDNS){
+      try{imglyMod=await import(u);if(typeof imglyMod.removeBackground==='function')return imglyMod;}
+      catch(e){lastErr=e;}
+    }
+    throw lastErr||new Error('Failed to load AI background removal module');
+  };
+
+  box.innerHTML=`
+  <div style="margin-bottom:10px"><span class="badge badge-safe">🔒 Local ISNet AI (1024px) · People, Products, Pets &amp; Objects · Zero Uploads</span></div>
+  <div class="drop" id="brDrop" tabindex="0">Drop an image, click to choose, or press <kbd>Ctrl V</kbd> to paste<br><small>PNG · JPG · WebP — runs ISNet AI locally via WebAssembly/WebGPU (no server upload)</small></div>
+  <input type="file" id="brFile" accept="image/*" hidden>
+  <div class="btns" style="margin:10px 0">
+    <button type="button" class="btn btn-sm" id="brSample">Load sample product &amp; portrait</button>
+  </div>
+  <div id="brStage"></div>`;
+
+  let currentFile=null;
+  const loadImage=async file=>{
+    if(!file||!file.type.startsWith('image/'))return;
+    currentFile=file;
     const bmp=await createImageBitmap(file);
     const scale=Math.min(1,2048/Math.max(bmp.width,bmp.height));
     const W=Math.round(bmp.width*scale),H=Math.round(bmp.height*scale);
-    $('#stage').innerHTML=`
-    <div class="row">
-      <div><label class="lbl">Mode</label><select id="mode">
-        <option value="ai">AI portrait （人像去背）</option>
-        <option value="solid">Solid background （純色背景）</option></select></div>
-      <div id="tolWrap" hidden><label class="lbl">Tolerance: <span id="tolVal">42</span></label>
-        <input type="range" id="tol" min="5" max="140" value="42"></div>
-      <div class="narrow"><label class="lbl">New background</label><select id="bgMode">
-        <option value="transparent">Transparent</option><option value="#ffffff">White</option>
-        <option value="#000000">Black</option><option value="custom">Custom color…</option></select></div>
-      <div class="narrow" id="bgColorWrap" hidden><label class="lbl">Color</label><input type="color" id="bgColor" value="#f5c542"></div>
-    </div>
-    <p id="status" style="color:var(--muted)">Processing…</p>
-    <canvas id="result" width="${W}" height="${H}" style="max-width:100%;border-radius:12px;border:1px solid var(--line);background:repeating-conic-gradient(var(--chk1) 0% 25%,var(--chk2) 0% 50%) 0 0/22px 22px"></canvas>
-    <div class="btns"><button class="btn primary" id="dl" disabled>Download PNG</button>
-    <button class="btn" id="rerun">Re-run</button></div>
-    <p style="color:var(--muted)">AI mode runs a segmentation model in your browser (first use downloads the model, ~a few MB; your photo is never uploaded). It works best on people. For product shots on a plain backdrop, solid-background mode is instant and exact.</p>`;
     const src=document.createElement('canvas');src.width=W;src.height=H;
-    src.getContext('2d').drawImage(bmp,0,0,W,H);
-    let cutout=null; // canvas with transparent background
-    const status=t=>{$('#status').textContent=t;};
+    src.getContext('2d').drawImage(bmp,0,0,W,H);bmp.close();
+
+    $('#brStage').innerHTML=`
+    <div class="row" style="margin-top:10px">
+      <div><label class="lbl">Mode</label><select id="brMode">
+        <option value="ai-fast" selected>AI Universal — Fast (ISNet 8-bit, ~40 MB)</option>
+        <option value="ai-hd">AI Universal — HD Quality (ISNet FP16, ~80 MB)</option>
+        <option value="solid">Solid Background (Instant, Offline)</option>
+      </select></div>
+      <div id="brTolWrap" hidden><label class="lbl">Tolerance: <span id="brTolVal">38</span></label>
+        <input type="range" id="brTol" min="5" max="130" value="38"></div>
+      <div class="narrow"><label class="lbl">New Background</label><select id="brBgMode">
+        <option value="transparent">Transparent</option><option value="#ffffff">White</option>
+        <option value="#000000">Black</option><option value="#dbeafe">Light Blue</option>
+        <option value="custom">Custom color…</option></select></div>
+      <div class="narrow" id="brBgColorWrap" hidden><label class="lbl">Color</label><input type="color" id="brBgColor" value="#f5c542"></div>
+    </div>
+    <div class="prog-track" id="brProgWrap" hidden><div class="prog-fill" id="brProg"></div></div>
+    <p id="brStatus" style="color:var(--muted);font-size:13.5px;margin:6px 0">Starting…</p>
+    <p class="err" id="brErr"></p>
+    <div class="split-wrap" id="brSplit" style="max-width:760px;margin:10px auto">
+      <img id="brOrigImg" alt="Original">
+      <div class="split-after" id="brAfter" style="clip-path:inset(0 0 0 50%)">
+        <canvas id="brResult" width="${W}" height="${H}" style="display:block;width:100%;height:auto;background:repeating-conic-gradient(var(--chk1) 0% 25%,var(--chk2) 0% 50%) 0 0/22px 22px"></canvas>
+      </div>
+      <div class="split-line" id="brLine" style="left:50%"></div>
+      <span class="split-tag" style="left:10px">Original</span>
+      <span class="split-tag" style="right:10px">Cutout</span>
+    </div>
+    <div class="btns" style="margin-top:10px">
+      <button type="button" class="btn primary" id="brDl" disabled>⬇ Download PNG</button>
+      <button type="button" class="btn" id="brCopy" disabled>📋 Copy PNG</button>
+      <button type="button" class="btn" id="brRerun">↻ Re-run</button>
+    </div>
+    <p style="color:var(--muted);font-size:12.5px">AI mode runs the <strong>ISNet</strong> neural matting model (<code>@imgly/background-removal</code>, AGPL-3.0) locally via WebAssembly/WebGPU — works on people, hair, pets, products, and objects. First run caches the model in your browser; your photo never leaves your device.</p>`;
+
+    $('#brOrigImg').src=src.toDataURL('image/png');
+    // Interactive Before/After split slider
+    const sp=$('#brSplit');let splitDrag=false;
+    const setSplit=e=>{
+      const r=sp.getBoundingClientRect();
+      const pct=Math.max(0,Math.min(100,((e.clientX-r.left)/r.width)*100));
+      $('#brAfter').style.clipPath=`inset(0 0 0 ${pct}%)`;
+      $('#brLine').style.left=pct+'%';
+    };
+    sp.addEventListener('pointerdown',e=>{splitDrag=true;sp.setPointerCapture(e.pointerId);setSplit(e);});
+    sp.addEventListener('pointermove',e=>{if(splitDrag)setSplit(e);});
+    sp.addEventListener('pointerup',()=>{splitDrag=false;});
+
+    let cutout=null;
+    const setStatus=t=>{$('#brStatus').textContent=t;};
     const compose=()=>{
       if(!cutout)return;
-      const out=$('#result'),ctx=out.getContext('2d');
+      const out=$('#brResult'),ctx=out.getContext('2d');
       ctx.clearRect(0,0,W,H);
-      const bg=$('#bgMode').value;
-      if(bg!=='transparent'){ctx.fillStyle=bg==='custom'?$('#bgColor').value:bg;ctx.fillRect(0,0,W,H);}
-      ctx.drawImage(cutout,0,0);
-      $('#dl').disabled=false;
+      const bg=$('#brBgMode').value;
+      if(bg!=='transparent'){ctx.fillStyle=bg==='custom'?$('#brBgColor').value:bg;ctx.fillRect(0,0,W,H);}
+      ctx.drawImage(cutout,0,0,W,H);
+      $('#brDl').disabled=false;$('#brCopy').disabled=false;
     };
+
     const solidRun=()=>{
-      status('Removing solid background…');
-      const tol=+$('#tol').value;
+      $('#brErr').textContent='';$('#brProgWrap').hidden=true;
+      setStatus('Removing solid background…');
+      const tol=+$('#brTol').value;
       const c=document.createElement('canvas');c.width=W;c.height=H;
       const ctx=c.getContext('2d');ctx.drawImage(src,0,0);
       const img=ctx.getImageData(0,0,W,H),d=img.data;
-      // background color = average of four corners
       let br=0,bg=0,bb=0,n=0;
       for(const[cx,cy]of[[0,0],[W-1,0],[0,H-1],[W-1,H-1]]){
         for(let y=Math.max(0,cy-4);y<Math.min(H,cy+5);y++)for(let x=Math.max(0,cx-4);x<Math.min(W,cx+5);x++){
           const i=(y*W+x)*4;br+=d[i];bg+=d[i+1];bb+=d[i+2];n++;}}
       br/=n;bg/=n;bb/=n;
       const dist=i=>Math.hypot(d[i]-br,d[i+1]-bg,d[i+2]-bb);
-      const seen=new Uint8Array(W*H),stack=[];
+      const removed=new Uint8Array(W*H),seen=new Uint8Array(W*H),stack=[];
       const push=(x,y)=>{if(x<0||y<0||x>=W||y>=H)return;const p=y*W+x;
         if(seen[p])return;seen[p]=1;if(dist(p*4)<=tol)stack.push(p);};
       for(let x=0;x<W;x++){push(x,0);push(x,H-1);}
       for(let y=0;y<H;y++){push(0,y);push(W-1,y);}
       while(stack.length){const p=stack.pop(),x=p%W,y=(p/W)|0;
-        d[p*4+3]=0;push(x+1,y);push(x-1,y);push(x,y+1);push(x,y-1);}
-      // feather: near-background edge pixels get partial alpha
-      for(let p=0;p<W*H;p++){const i=p*4;if(d[i+3]===0)continue;
-        const dd=dist(i);if(dd<tol*1.9)d[i+3]=Math.round(255*Math.min(1,Math.max(0,(dd-tol)/(tol*0.9))));}
-      ctx.putImageData(img,0,0);
-      cutout=c;compose();status('Done — solid background removed. Adjust tolerance if edges look eaten or fringed.');
-    };
-    let seg=null;
-    const aiRun=async()=>{
-      try{
-        if(!window.SelfieSegmentation){
-          status('Downloading AI model (first use only)…');
-          const bases=['https://cdn.jsdelivr.net/npm/@mediapipe/selfie_segmentation@0.1.1675465747',
-                       'https://unpkg.com/@mediapipe/selfie_segmentation@0.1.1675465747'];
-          let loaded=false;
-          for(const base of bases){
-            try{await new Promise((res,rej)=>{const s=document.createElement('script');
-              s.src=base+'/selfie_segmentation.js';s.onload=res;s.onerror=rej;document.head.append(s);});
-              window.__segBase=base;loaded=true;break;}catch{}
+        removed[p]=1;d[p*4+3]=0;push(x+1,y);push(x-1,y);push(x,y+1);push(x,y-1);}
+      // Only feather boundary pixels adjacent to flood-filled removed background (never eat interior!)
+      for(let y=1;y<H-1;y++){
+        for(let x=1;x<W-1;x++){
+          const p=y*W+x;if(removed[p])continue;
+          if(removed[p-1]||removed[p+1]||removed[p-W]||removed[p+W]){
+            const dd=dist(p*4);
+            if(dd<tol*1.6)d[p*4+3]=Math.round(255*Math.min(1,Math.max(0.15,(dd-tol*0.8)/(tol*0.8))));
           }
-          if(!loaded)throw new Error('model script failed to load');
         }
-        status('Running AI segmentation on your device…');
-        seg=seg||new SelfieSegmentation({locateFile:f=>`${window.__segBase||'https://cdn.jsdelivr.net/npm/@mediapipe/selfie_segmentation@0.1.1675465747'}/${f}`});
-        seg.setOptions({modelSelection:1});
-        await new Promise((res,rej)=>{
-          seg.onResults(r=>{
-            try{
-              const c=document.createElement('canvas');c.width=W;c.height=H;
-              const ctx=c.getContext('2d');
-              ctx.drawImage(src,0,0);
-              ctx.globalCompositeOperation='destination-in';
-              ctx.filter='blur(1.5px)';
-              ctx.drawImage(r.segmentationMask,0,0,W,H);
-              cutout=c;compose();
-              status('Done — AI background removed. If the subject is not a person, try solid-background mode.');
-              res();
-            }catch(e){rej(e);}
-          });
-          seg.send({image:src}).catch(rej);
-        });
-      }catch(e){status('AI mode failed ('+e.message+'). Solid-background mode still works offline.');}
+      }
+      ctx.putImageData(img,0,0);
+      cutout=c;compose();setStatus('✓ Done — solid background removed (edge-only feathering).');
     };
-    const run=()=>{const m=$('#mode').value;$('#tolWrap').hidden=m!=='solid';
-      m==='ai'?aiRun():solidRun();};
-    $('#mode').addEventListener('change',run);
-    $('#rerun').addEventListener('click',run);
-    $('#tol').addEventListener('input',e=>{$('#tolVal').textContent=e.target.value;if($('#mode').value==='solid')solidRun();});
-    $('#bgMode').addEventListener('change',()=>{$('#bgColorWrap').hidden=$('#bgMode').value!=='custom';compose();});
-    $('#bgColor').addEventListener('input',compose);
-    $('#dl').addEventListener('click',()=>$('#result').toBlob(b=>download(file.name.replace(/\.\w+$/,'')+'-nobg.png',b),'image/png'));
+
+    const aiRun=async(hd=false)=>{
+      $('#brErr').textContent='';$('#brProgWrap').hidden=false;$('#brProg').style.width='5%';
+      const t0=performance.now();
+      try{
+        setStatus('Loading ISNet AI engine…');
+        const mod=await ensureImgly();
+        const srcBlob=await new Promise(r=>src.toBlob(r,'image/png'));
+        const outBlob=await mod.removeBackground(srcBlob,{
+          model:hd?'isnet_fp16':'isnet_quint8',
+          output:{format:'image/png',quality:1},
+          progress:(key,cur,tot)=>{
+            const pct=tot>0?Math.min(99,Math.round((cur/tot)*100)):50;
+            $('#brProg').style.width=Math.max(8,pct)+'%';
+            const lbl=String(key).includes('fetch')?'Downloading AI model (cached after first use)':'Running ISNet matting locally';
+            setStatus(`${lbl}… ${pct}%`);
+          }
+        });
+        const outBmp=await createImageBitmap(outBlob);
+        const c=document.createElement('canvas');c.width=W;c.height=H;
+        c.getContext('2d').drawImage(outBmp,0,0,W,H);outBmp.close();
+        cutout=c;compose();
+        $('#brProg').style.width='100%';
+        setStatus(`✓ Done in ${((performance.now()-t0)/1000).toFixed(2)}s (${hd?'ISNet HD':'ISNet Fast'}, ${W}×${H}px). Drag the split line to compare.`);
+      }catch(e){
+        $('#brErr').textContent='AI mode error: '+e.message+' — you can switch to Solid Background mode (100% offline).';
+        setStatus('');
+      }
+    };
+
+    const run=()=>{
+      const m=$('#brMode').value;
+      $('#brTolWrap').hidden=m!=='solid';
+      if(m==='solid')solidRun();
+      else aiRun(m==='ai-hd');
+    };
+    $('#brMode').addEventListener('change',run);
+    $('#brRerun').addEventListener('click',run);
+    $('#brTol').addEventListener('input',e=>{$('#brTolVal').textContent=e.target.value;if($('#brMode').value==='solid')solidRun();});
+    $('#brBgMode').addEventListener('change',()=>{$('#brBgColorWrap').hidden=$('#brBgMode').value!=='custom';compose();});
+    $('#brBgColor').addEventListener('input',compose);
+    $('#brDl').addEventListener('click',()=>$('#brResult').toBlob(b=>download(file.name.replace(/\.\w+$/,'')+'-nobg.png',b,'image/png'),'image/png'));
+    $('#brCopy').addEventListener('click',()=>$('#brResult').toBlob(async b=>{
+      try{await navigator.clipboard.write([new ClipboardItem({'image/png':b})]);toast('Cutout PNG copied ✓');}
+      catch{toast('Clipboard copy blocked — use Download PNG');}
+    },'image/png'));
     run();
+  };
+
+  const drop=$('#brDrop'),fin=$('#brFile');
+  drop.addEventListener('click',()=>fin.click());
+  drop.addEventListener('dragover',e=>{e.preventDefault();drop.classList.add('over');});
+  drop.addEventListener('dragleave',()=>drop.classList.remove('over'));
+  drop.addEventListener('drop',e=>{e.preventDefault();drop.classList.remove('over');loadImage(e.dataTransfer.files[0]);});
+  fin.addEventListener('change',()=>loadImage(fin.files[0]));
+  document.addEventListener('paste',e=>{
+    if(document.body.dataset.tool!=='background-remover')return;
+    const it=[...(e.clipboardData?.items||[])].find(x=>x.type.startsWith('image/'));
+    if(it)loadImage(it.getAsFile());
+  });
+  $('#brSample').addEventListener('click',async()=>{
+    const c=document.createElement('canvas');c.width=640;c.height=480;
+    const ctx=c.getContext('2d');
+    const g=ctx.createLinearGradient(0,0,640,480);g.addColorStop(0,'#bae6fd');g.addColorStop(1,'#e0e7ff');
+    ctx.fillStyle=g;ctx.fillRect(0,0,640,480);
+    // Draw a crisp coffee mug product object in center
+    ctx.fillStyle='#ffffff';ctx.strokeStyle='#1e293b';ctx.lineWidth=14;
+    ctx.beginPath();ctx.arc(415,270,54,-Math.PI/2,Math.PI/2);ctx.stroke();
+    ctx.fillStyle='#dc2626';ctx.fillRect(210,165,195,215);
+    ctx.fillStyle='#991b1b';ctx.beginPath();ctx.ellipse(307,165,97,24,0,0,Math.PI*2);ctx.fill();
+    ctx.fillStyle='#451a03';ctx.beginPath();ctx.ellipse(307,165,80,16,0,0,Math.PI*2);ctx.fill();
+    ctx.fillStyle='#fef08a';ctx.font='bold 26px system-ui';ctx.fillText('WAND',268,285);
+    const b=await new Promise(r=>c.toBlob(r,'image/png'));
+    loadImage(new File([b],'sample-mug.png',{type:'image/png'}));
   });
 };
 
