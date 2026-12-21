@@ -456,7 +456,7 @@ await copyFile(path.join(root, 'public', 'assets', 'wand-sdk.js'), path.join(pkg
 await copyFile(path.join(root, 'LICENSE-sdk'), path.join(pkgDir, 'LICENSE'));
 
 // Generate offline-first PWA Service Worker
-const swCache = `wandtools-v12-${TODAY}`;
+const swCache = `wandtools-v13-${TODAY}`;
 const swUrls = ['/', '/trials/', '/community/', '/sdk/', '/embed/', '/tools/pipeline-builder/', `/assets/style.css?v=${H.css}`, `/assets/wand-sdk.js?v=${H.sdk}`, `/assets/app.js?v=${H.app}`, '/assets/wand-sdk.js', '/favicon.ico', '/favicon.svg', '/manifest.webmanifest'];
 await writeFile(path.join(dist, 'sw.js'), `const CACHE = ${JSON.stringify(swCache)};
 const CORE = ${JSON.stringify(swUrls)};
@@ -479,7 +479,7 @@ self.addEventListener('fetch', e => {
 });
 `);
 
-await writeFile(path.join(dist,'favicon.svg'),`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" rx="22" fill="#14101f"/><path d="M28 76 L66 34" stroke="#f5c542" stroke-width="9" stroke-linecap="round"/><path d="M74 14 l3.5 9 9 3.5 -9 3.5 -3.5 9 -3.5 -9 -9 -3.5 9 -3.5z" fill="#a78bfa"/><circle cx="50" cy="52" r="4" fill="#fff"/></svg>`);
+await writeFile(path.join(dist,'favicon.svg'),`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><defs><linearGradient id="bg" x1="0" y1="1" x2="1" y2="0"><stop offset="0%" stop-color="#141024"/><stop offset="100%" stop-color="#2e1d5e"/></linearGradient><radialGradient id="gl" cx="72%" cy="28%" r="36%"><stop offset="0%" stop-color="#f5c542" stop-opacity=".34"/><stop offset="100%" stop-color="#f5c542" stop-opacity="0"/></radialGradient><linearGradient id="wd" x1="22" y1="78" x2="64" y2="36" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#ffffff"/><stop offset="55%" stop-color="#fde68a"/><stop offset="100%" stop-color="#f5c542"/></linearGradient></defs><rect width="100" height="100" rx="22" fill="url(#bg)"/><rect width="100" height="100" rx="22" fill="url(#gl)"/><path d="M23 77 L64 36" stroke="url(#wd)" stroke-width="12" stroke-linecap="round"/><path d="M76 17 l2.6 5.4 5.4 2.6 -5.4 2.6 -2.6 5.4 -2.6 -5.4 -5.4 -2.6 5.4 -2.6z" fill="#f5c542"/><path d="M76 20 l1.5 3.5 3.5 1.5 -3.5 1.5 -1.5 3.5 -1.5 -3.5 -3.5 -1.5 3.5 -1.5z" fill="#f5f3ff"/><path d="M68 16.5 l.9 1.9 1.9 .9 -1.9 .9 -.9 1.9 -.9 -1.9 -1.9 -.9 1.9 -.9z" fill="#fde68a"/><path d="M81.5 30.5 l.9 1.9 1.9 .9 -1.9 .9 -.9 1.9 -.9 -1.9 -1.9 -.9 1.9 -.9z" fill="#fde68a"/></svg>`);
 await writeFile(path.join(dist,'manifest.webmanifest'),JSON.stringify({name:'WandTools',short_name:'WandTools',start_url:'/',display:'standalone',background_color:'#14101f',theme_color:'#14101f',icons:[{src:'/favicon.svg',sizes:'any',type:'image/svg+xml'},{src:'/icon-192.png',sizes:'192x192',type:'image/png'},{src:'/icon-512.png',sizes:'512x512',type:'image/png'}]},null,2));
 await writeFile(path.join(dist,'robots.txt'),`User-agent: *\nAllow: /\n\nSitemap: ${SITE}/sitemap.xml\n`);
 await writeFile(path.join(dist,'_headers'),`/*
