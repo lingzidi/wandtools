@@ -280,7 +280,7 @@ for (const alt of ['tinypng', 'cyberchef', 'it-tools']) {
   assert.ok(fs.existsSync(path.join(root, 'dist/alternatives', alt, 'index.html')), `Missing /alternatives/${alt}/`);
   assert.ok(sitemap.includes(`/alternatives/${alt}/`), `Missing /alternatives/${alt}/ in sitemap.xml`);
 }
-for (const slug of ['pdf-merge-split', 'heic-converter', 'pii-redactor', 'image-resizer-cropper', 'image-ocr', 'doc-to-markdown', 'llm-token-counter', 'pdf-to-images', 'zip-tool', 'video-to-mp3', 'pdf-sign-watermark', 'images-to-pdf', 'barcode-labels', 'hk-id-watermark', 'bank-statement-csv']) {
+for (const slug of ['pdf-merge-split', 'heic-converter', 'pii-redactor', 'image-resizer-cropper', 'image-ocr', 'doc-to-markdown', 'llm-token-counter', 'pdf-to-images', 'zip-tool', 'video-to-mp3', 'pdf-sign-watermark', 'images-to-pdf', 'barcode-labels', 'hk-id-watermark', 'bank-statement-csv', 'pdf-compressor', 'image-redactor', 'passport-photo', 'mp3-cutter', 'video-to-gif']) {
   assert.ok(fs.existsSync(path.join(root, 'dist/tools', slug, 'index.html')), `Missing /tools/${slug}/`);
   assert.ok(sitemap.includes(`/tools/${slug}/`), `Missing /tools/${slug}/ in sitemap.xml`);
 }
