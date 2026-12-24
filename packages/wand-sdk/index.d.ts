@@ -123,6 +123,10 @@ export interface WandSDK {
       o200k: number; cl100k: number; claude: number; gemini: number;
       segments: Array<{ text: string; tokens: number }>;
     };
+    cleanUrls(input: string): { text: string; items: Array<{ original: string; cleaned: string; removed: string[]; unwrapped: boolean }>; totalRemoved: number; totalUnwrapped: number };
+    parseEmailHeaders(raw: string): Record<string, unknown>;
+    auditEnv(raw: string): { entries: Array<{ key: string; value: string; line: number; isSecret: boolean }>; findings: Array<{ sev: string; line: number; msg: string }>; outputs: { example: string; compose: string; k8sSecret: string; ghActions: string; json: string } };
+    convertSubtitles(raw: string, opts?: { target?: 'srt' | 'vtt' | 'ass' | 'txt'; shiftMs?: number; fromFps?: number; toFps?: number; stripTags?: boolean }): { detected: string; count: number; output: string };
   };
   barcode: {
     encode(value: string, format?: 'code128' | 'ean13' | 'upca' | 'code39' | 'itf'): { format: string; value: string; display: string; modules: string };

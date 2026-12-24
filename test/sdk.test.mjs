@@ -181,7 +181,33 @@ assert.deepEqual(await wand.manifest.decodeLink(compressed), sampleManifest);
 assert.deepEqual(await wand.manifest.decodeLink(wand.manifest.encodeRecipe(sampleManifest)), sampleManifest);
 
 const sdkSrc = fs.readFileSync(path.join(root, 'public/assets/wand-sdk.js'), 'utf8');
-assert.ok(!/libheif|heic-to|ffmpeg|pdfjs|pdf-lib/i.test(sdkSrc), 'MIT wand-sdk.js must remain zero-dep and free of LGPL/GPL/PDF decoders');
+assert.ok(!/libheif|heic-to|ffmpeg|pdfjs|pdf-lib|qpdf|sql\.js|@imgly/i.test(sdkSrc), 'MIT wand-sdk.js must remain zero-dep and free of external engines');
+
+// 8e. URL Cleaner, Email Header Analyzer, .env Auditor & Subtitle Converter tests
+const ucRes = wand.text.cleanUrls('https://www.google.com/url?q=https%3A%2F%2Fexample.com%2Fpost%3Futm_source%3Dx%26fbclid%3D123%26id%3D42&sa=D');
+assert.equal(ucRes.text, 'https://example.com/post?id=42');
+assert.equal(ucRes.totalUnwrapped, 1);
+assert.equal(ucRes.totalRemoved, 2);
+const pipeUrl = await wand.pipeline.runText([{ id: 'clean-urls' }], 'https://youtu.be/abc?si=999&t=30');
+assert.equal(pipeUrl, 'https://youtu.be/abc?t=30');
+
+const ehRes = wand.text.parseEmailHeaders('Authentication-Results: mx.test; spf=fail; dkim=pass header.d=evil.test; dmarc=fail\nFrom: <hr@bank.test>\nReturn-Path: <bounce@evil.test>\nReply-To: <drop@free.test>\nReceived: from a.test ([1.2.3.4]) by mx.test; Mon, 21 Dec 2026 09:05:09 +0800');
+assert.equal(ehRes.auth.spf, 'fail');
+assert.equal(ehRes.auth.dkim, 'pass');
+assert.equal(ehRes.auth.dmarc, 'fail');
+assert.ok(ehRes.warnings.length >= 3, 'Expected spoofing warnings');
+assert.equal(ehRes.hops.length, 1);
+
+const envRes = wand.text.auditEnv('PORT=3000\nDEBUG=true\nOPENAI_API_KEY=sk-proj-1234567890abcdefghijklmnop\n');
+assert.equal(envRes.entries.length, 3);
+assert.ok(envRes.findings.some(f => f.sev === 'high'), 'Expected live key audit finding');
+assert.ok(envRes.outputs.example.includes('your_openai_api_key_here') && !envRes.outputs.example.includes('sk-proj-'));
+assert.ok(envRes.outputs.k8sSecret.includes('kind: Secret') && envRes.outputs.ghActions.includes('secrets.OPENAI_API_KEY'));
+
+const subRes = wand.text.convertSubtitles('1\n00:00:01,000 --> 00:00:03,000\n<i>Hello</i>', { target: 'vtt', shiftMs: 500, stripTags: true });
+assert.equal(subRes.detected, 'srt');
+assert.equal(subRes.count, 1);
+assert.ok(subRes.output.startsWith('WEBVTT') && subRes.output.includes('00:00:01.500 --> 00:00:03.500') && subRes.output.includes('Hello') && !subRes.output.includes('<i>'));
 
 // 8c. Barcode encoder & SVG tests
 const c128 = wand.barcode.encode('WAND-001', 'code128');
@@ -280,7 +306,7 @@ for (const alt of ['tinypng', 'cyberchef', 'it-tools']) {
   assert.ok(fs.existsSync(path.join(root, 'dist/alternatives', alt, 'index.html')), `Missing /alternatives/${alt}/`);
   assert.ok(sitemap.includes(`/alternatives/${alt}/`), `Missing /alternatives/${alt}/ in sitemap.xml`);
 }
-for (const slug of ['pdf-merge-split', 'heic-converter', 'pii-redactor', 'image-resizer-cropper', 'image-ocr', 'doc-to-markdown', 'llm-token-counter', 'pdf-to-images', 'zip-tool', 'video-to-mp3', 'pdf-sign-watermark', 'images-to-pdf', 'barcode-labels', 'hk-id-watermark', 'bank-statement-csv', 'pdf-compressor', 'image-redactor', 'passport-photo', 'mp3-cutter', 'video-to-gif']) {
+for (const slug of ['pdf-merge-split', 'heic-converter', 'pii-redactor', 'image-resizer-cropper', 'image-ocr', 'doc-to-markdown', 'llm-token-counter', 'pdf-to-images', 'zip-tool', 'video-to-mp3', 'pdf-sign-watermark', 'images-to-pdf', 'barcode-labels', 'hk-id-watermark', 'bank-statement-csv', 'pdf-compressor', 'image-redactor', 'passport-photo', 'mp3-cutter', 'video-to-gif', 'pdf-compare', 'pdf-protect-unlock', 'pdf-page-organizer', 'sqlite-viewer', 'metadata-remover', 'ai-chat-viewer', 'email-header-analyzer', 'env-auditor', 'url-cleaner', 'audio-converter', 'video-compressor', 'video-frame-extractor', 'subtitle-converter', 'image-stitcher-grid', 'batch-image-watermark']) {
   assert.ok(fs.existsSync(path.join(root, 'dist/tools', slug, 'index.html')), `Missing /tools/${slug}/`);
   assert.ok(sitemap.includes(`/tools/${slug}/`), `Missing /tools/${slug}/ in sitemap.xml`);
 }

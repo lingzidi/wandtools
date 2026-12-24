@@ -1711,6 +1711,233 @@ function bankTransactionsToCsv(transactions, opts = {}) {
   return (cfg.bom ? '\uFEFF' : '') + lines.join('\r\n');
 }
 
+/* ---------- 0o. Pure-JS URL Cleaner & Tracking Stripper ---------- */
+const TRACKING_PARAM_RE = /^(?:utm_[a-z0-9_]+|fbclid|gclid|gbraid|wbraid|dclid|msclkid|yclid|twclid|ttclid|igshid|igsh|si|spm|scm|mc_cid|mc_eid|_hsenc|_hsmi|hsCtaTracking|vero_id|vero_conv|mkt_tok|oly_anon_id|oly_enc_id|rb_clickid|wickedid|s_kwcid|ef_id|ref|ref_src|ref_url|feature|pp|ab_channel|trk|trkCampaign|sc_campaign|sc_channel|sc_content|sc_medium|sc_outcome|sc_geo|sc_country|zanpid|irclickid|cjevent|pd_rd_[a-z]+|pf_rd_[a-z]+|qid|sr|dib|dib_tag|keywords|tag|ascsubtag|linkCode|camp|creative|creativeASIN)$/i;
+function cleanSingleUrl(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return { original: s, cleaned: '', removed: [], unwrapped: false };
+  let u;
+  try { u = new URL(/^https?:\/\//i.test(s) ? s : 'https://' + s); }
+  catch { return { original: s, cleaned: s, removed: [], unwrapped: false }; }
+
+  let unwrapped = false;
+  // Unwrap common redirect wrappers (up to 3 hops)
+  for (let hop = 0; hop < 3; hop++) {
+    const h = u.hostname.toLowerCase();
+    let target = null;
+    if ((h === 'www.google.com' || h === 'google.com') && u.pathname === '/url') target = u.searchParams.get('q') || u.searchParams.get('url');
+    else if ((h === 'l.facebook.com' || h === 'lm.facebook.com') && u.pathname === '/l.php') target = u.searchParams.get('u');
+    else if (h.endsWith('safelinks.protection.outlook.com')) target = u.searchParams.get('url');
+    else if (h === 'www.youtube.com' && u.pathname === '/redirect') target = u.searchParams.get('q');
+    else if (h === 'l.instagram.com') target = u.searchParams.get('u');
+    else if (h === 'out.reddit.com') target = u.searchParams.get('url');
+    if (target && /^https?:\/\//i.test(target)) {
+      try { u = new URL(target); unwrapped = true; continue; } catch {}
+    }
+    break;
+  }
+
+  // Strip Amazon /ref=... path suffix
+  if (/amazon\./i.test(u.hostname)) {
+    u.pathname = u.pathname.replace(/\/ref=[^/?#]+/i, '');
+  }
+
+  const removed = [];
+  for (const [k] of [...u.searchParams.entries()]) {
+    if (TRACKING_PARAM_RE.test(k)) {
+      removed.push(k);
+      u.searchParams.delete(k);
+    }
+  }
+  return { original: s, cleaned: u.toString(), removed, unwrapped };
+}
+function cleanUrls(input) {
+  const lines = String(input || '').split(/\r?\n/);
+  let totalRemoved = 0, totalUnwrapped = 0;
+  const items = [];
+  const outLines = lines.map(line => {
+    const t = line.trim();
+    if (!t) return '';
+    const r = cleanSingleUrl(t);
+    totalRemoved += r.removed.length;
+    if (r.unwrapped) totalUnwrapped++;
+    items.push(r);
+    return r.cleaned;
+  });
+  return { text: outLines.join('\n'), items, totalRemoved, totalUnwrapped };
+}
+
+/* ---------- 0p. Pure-JS Email Header Analyzer ---------- */
+function parseEmailHeaders(raw) {
+  const src = String(raw || '').replace(/\r\n/g, '\n');
+  // Unfold RFC-5322 continuation lines
+  const unfolded = src.replace(/\n[ \t]+/g, ' ');
+  const headers = [];
+  for (const line of unfolded.split('\n')) {
+    if (!line.trim()) break;
+    const idx = line.indexOf(':');
+    if (idx > 0) headers.push({ name: line.slice(0, idx).trim(), value: line.slice(idx + 1).trim() });
+  }
+  const get = n => headers.find(h => h.name.toLowerCase() === n.toLowerCase())?.value || '';
+  const getAll = n => headers.filter(h => h.name.toLowerCase() === n.toLowerCase()).map(h => h.value);
+  const authStr = getAll('Authentication-Results').join(' ; ') + ' ; ' + get('Received-SPF');
+  const pickAuth = key => {
+    const m = authStr.match(new RegExp(`\\b${key}\\s*=\\s*(pass|fail|softfail|neutral|none|temperror|permerror|bestguesspass)`, 'i'));
+    if (m) return m[1].toLowerCase();
+    if (key === 'spf') {
+      const spfM = get('Received-SPF').match(/^(pass|fail|softfail|neutral|none)/i);
+      if (spfM) return spfM[1].toLowerCase();
+    }
+    return 'none';
+  };
+  const spf = pickAuth('spf'), dkim = pickAuth('dkim'), dmarc = pickAuth('dmarc');
+  const domOf = v => { const m = String(v || '').match(/@([a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/); return m ? m[1].toLowerCase() : ''; };
+  const from = get('From'), replyTo = get('Reply-To'), returnPath = get('Return-Path'), subject = get('Subject'), date = get('Date'), msgId = get('Message-ID');
+  const fromDom = domOf(from), rpDom = domOf(returnPath), rtDom = domOf(replyTo);
+  const dkimDomM = authStr.match(/header\.d=([a-zA-Z0-9.-]+)/i) || get('DKIM-Signature').match(/\bd=([a-zA-Z0-9.-]+)/i);
+  const dkimDom = dkimDomM ? dkimDomM[1].toLowerCase() : '';
+
+  const hops = getAll('Received').reverse().map((v, idx) => {
+    const fm = v.match(/\bfrom\s+([^\s;()]+)/i);
+    const bm = v.match(/\bby\s+([^\s;()]+)/i);
+    const ipm = v.match(/\[([0-9a-fA-F:.]+)\]/);
+    const dm = v.match(/;\s*([^;]+)$/);
+    const ts = dm ? Date.parse(dm[1].trim()) : NaN;
+    return { hop: idx + 1, from: fm ? fm[1] : '—', by: bm ? bm[1] : '—', ip: ipm ? ipm[1] : '', date: dm ? dm[1].trim() : '', ts };
+  });
+  for (let i = 0; i < hops.length; i++) {
+    hops[i].delaySec = (i > 0 && Number.isFinite(hops[i].ts) && Number.isFinite(hops[i - 1].ts))
+      ? Math.round((hops[i].ts - hops[i - 1].ts) / 1000) : null;
+  }
+
+  const warnings = [];
+  if (spf === 'fail' || spf === 'softfail') warnings.push(`SPF ${spf.toUpperCase()} — sending server is not authorized for ${rpDom || fromDom || 'sender domain'}.`);
+  if (dkim === 'fail') warnings.push('DKIM FAIL — cryptographic signature invalid or message was altered in transit.');
+  if (dmarc === 'fail') warnings.push('DMARC FAIL — domain alignment failed (high spoofing risk).');
+  if (fromDom && rpDom && fromDom !== rpDom && !rpDom.endsWith('.' + fromDom)) warnings.push(`Domain mismatch: From (${fromDom}) ≠ Return-Path (${rpDom}).`);
+  if (fromDom && rtDom && fromDom !== rtDom) warnings.push(`Reply-To (${rtDom}) differs from From (${fromDom}) — common phishing pattern.`);
+  if (spf === 'none' && dkim === 'none' && dmarc === 'none') warnings.push('No SPF/DKIM/DMARC Authentication-Results headers found.');
+
+  return { subject, from, replyTo, returnPath, date, messageId: msgId, fromDomain: fromDom, dkimDomain: dkimDom, auth: { spf, dkim, dmarc }, hops, warnings, headerCount: headers.length };
+}
+
+/* ---------- 0q. Pure-JS .env Parser, Auditor & Converter ---------- */
+function auditAndConvertEnv(raw) {
+  const lines = String(raw || '').split(/\r?\n/);
+  const entries = [], seen = new Set(), findings = [];
+  for (let idx = 0; idx < lines.length; idx++) {
+    const line = lines[idx], trim = line.trim();
+    if (!trim || trim.startsWith('#')) continue;
+    const m = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.-]*)\s*=\s*(.*)$/);
+    if (!m) { findings.push({ sev: 'warn', line: idx + 1, msg: `Unparseable line: ${trim.slice(0, 40)}` }); continue; }
+    const key = m[1];
+    let val = m[2].trim();
+    const quoted = (val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"));
+    if (quoted) val = val.slice(1, -1);
+    else val = val.replace(/\s+#.*$/, '').trim();
+    if (seen.has(key)) findings.push({ sev: 'warn', line: idx + 1, msg: `Duplicate key: ${key}` });
+    seen.add(key);
+
+    // Audit for live secrets & hygiene issues
+    const isSecretName = /(?:secret|key|token|pass|pwd|auth|private|dsn|database_url|cred)/i.test(key);
+    const liveHit = redactPii(val, { emails: false, phones: false, ids: false, cards: false, ips: false }).counts.keys > 0;
+    if (liveHit) findings.push({ sev: 'high', line: idx + 1, msg: `${key} contains a live-looking API key/token — never commit!` });
+    else if (isSecretName && val && !/^(\$\{|\{\{|your_|changeme|example|placeholder|xxx|<)/i.test(val)) {
+      if (val.length < 12 && /(?:pass|pwd|secret)/i.test(key)) findings.push({ sev: 'warn', line: idx + 1, msg: `${key} looks like a weak/short secret (${val.length} chars).` });
+      else findings.push({ sev: 'info', line: idx + 1, msg: `${key} holds a sensitive value — strip before sharing.` });
+    }
+    if (/^(?:DEBUG|APP_DEBUG)$/i.test(key) && /^(?:true|1|yes)$/i.test(val)) findings.push({ sev: 'warn', line: idx + 1, msg: `${key}=${val} enabled — disable in production.` });
+    if (!quoted && /\s/.test(val)) findings.push({ sev: 'warn', line: idx + 1, msg: `${key} has unquoted spaces — wrap in quotes.` });
+    entries.push({ key, value: val, line: idx + 1, isSecret: isSecretName || liveHit });
+  }
+
+  const example = lines.map(l => {
+    const m = l.match(/^(\s*(?:export\s+)?[A-Za-z_][A-Za-z0-9_.-]*\s*=\s*)(.*)$/);
+    if (!m) return l;
+    const key = m[1].replace(/^export\s+/, '').replace(/\s*=\s*$/, '').trim();
+    const val = m[2].trim().replace(/^["']|["']$/g, '');
+    if (/^(?:true|false)$/i.test(val)) return m[1] + val.toLowerCase();
+    if (/^\d{2,5}$/.test(val) && /port/i.test(key)) return m[1] + val;
+    if (/^https?:\/\//i.test(val)) return m[1] + 'https://example.com';
+    return m[1] + `your_${key.toLowerCase()}_here`;
+  }).join('\n');
+
+  const yamlVal = v => /[:#\n"'\s]|^(?:true|false|null|yes|no|\d+(\.\d+)?)$/i.test(v) ? JSON.stringify(v) : v;
+  const compose = 'services:\n  app:\n    environment:\n' + entries.map(e => `      ${e.key}: ${yamlVal(e.value)}`).join('\n');
+  const k8sSecret = 'apiVersion: v1\nkind: Secret\nmetadata:\n  name: app-secrets\ntype: Opaque\nstringData:\n' + entries.map(e => `  ${e.key}: ${yamlVal(e.value)}`).join('\n');
+  const ghActions = 'env:\n' + entries.map(e => `  ${e.key}: \${{ ${e.isSecret ? 'secrets' : 'vars'}.${e.key} }}`).join('\n');
+  const jsonObj = Object.fromEntries(entries.map(e => [e.key, e.value]));
+  return { entries, findings, outputs: { example, compose, k8sSecret, ghActions, json: JSON.stringify(jsonObj, null, 2) } };
+}
+
+/* ---------- 0r. Pure-JS Subtitle Converter (SRT / VTT / ASS + shift + FPS) ---------- */
+function parseSubTime(s) {
+  const m = String(s || '').trim().match(/(?:(\d+):)?(\d{1,2}):(\d{1,2})[.,](\d{1,3})/);
+  if (!m) return 0;
+  const h = Number(m[1] || 0), mi = Number(m[2]), se = Number(m[3]);
+  const ms = Number(m[4].padEnd(3, '0').slice(0, 3));
+  return ((h * 3600 + mi * 60 + se) * 1000) + ms;
+}
+function fmtSubTime(ms, sep = ',', centis = false) {
+  const v = Math.max(0, Math.round(ms));
+  const h = Math.floor(v / 3600000), m = Math.floor((v % 3600000) / 60000), s = Math.floor((v % 60000) / 1000), r = v % 1000;
+  const p2 = n => String(n).padStart(2, '0');
+  if (centis) return `${h}:${p2(m)}:${p2(s)}.${p2(Math.floor(r / 10))}`;
+  return `${p2(h)}:${p2(m)}:${p2(s)}${sep}${String(r).padStart(3, '0')}`;
+}
+function convertSubtitles(raw, opts = {}) {
+  const cfg = { target: 'srt', shiftMs: 0, fromFps: 0, toFps: 0, stripTags: false, ...opts };
+  const text = String(raw || '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').trim();
+  if (!text) return { detected: 'unknown', count: 0, output: '' };
+  let cues = [], detected = 'srt';
+
+  if (/^\[Script Info\]/im.test(text) || /^Dialogue:/im.test(text)) {
+    detected = 'ass';
+    for (const line of text.split('\n')) {
+      if (!/^Dialogue:/i.test(line)) continue;
+      const parts = line.slice(9).split(',');
+      if (parts.length < 10) continue;
+      const start = parseSubTime(parts[1]), end = parseSubTime(parts[2]);
+      let body = parts.slice(9).join(',').replace(/\\N/g, '\n').replace(/\\n/g, '\n');
+      if (cfg.stripTags) body = body.replace(/\{[^}]*\}/g, '');
+      cues.push({ start, end, text: body.trim() });
+    }
+  } else {
+    detected = /^WEBVTT/i.test(text) ? 'vtt' : 'srt';
+    const blocks = text.replace(/^WEBVTT[^\n]*\n*/i, '').split(/\n{2,}/);
+    for (const b of blocks) {
+      const ls = b.split('\n').map(l => l.trimEnd()).filter(Boolean);
+      const tIdx = ls.findIndex(l => l.includes('-->'));
+      if (tIdx < 0) continue;
+      const [a, c] = ls[tIdx].split('-->');
+      let body = ls.slice(tIdx + 1).join('\n');
+      if (cfg.stripTags) body = body.replace(/<[^>]+>|\{[^}]*\}/g, '');
+      cues.push({ start: parseSubTime(a), end: parseSubTime(c.split(/\s+/)[1] || c), text: body.trim() });
+    }
+  }
+
+  const ratio = (cfg.fromFps > 0 && cfg.toFps > 0) ? (cfg.fromFps / cfg.toFps) : 1;
+  const shift = Number(cfg.shiftMs) || 0;
+  cues = cues.map(c => ({
+    start: Math.max(0, Math.round(c.start * ratio + shift)),
+    end: Math.max(0, Math.round(c.end * ratio + shift)),
+    text: c.text,
+  }));
+
+  let output = '';
+  if (cfg.target === 'vtt') {
+    output = 'WEBVTT\n\n' + cues.map(c => `${fmtSubTime(c.start, '.')} --> ${fmtSubTime(c.end, '.')}\n${c.text}`).join('\n\n');
+  } else if (cfg.target === 'ass') {
+    const hdr = `[Script Info]\nScriptType: v4.00+\nPlayResX: 1920\nPlayResY: 1080\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, BackColour, Bold, Italic, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,Arial,48,&H00FFFFFF,&H64000000,0,0,2,20,20,30,1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n`;
+    output = hdr + cues.map(c => `Dialogue: 0,${fmtSubTime(c.start, '.', true)},${fmtSubTime(c.end, '.', true)},Default,,0,0,0,,${c.text.replace(/\n/g, '\\N')}`).join('\n');
+  } else if (cfg.target === 'txt') {
+    output = cues.map(c => c.text).join('\n');
+  } else {
+    output = cues.map((c, i) => `${i + 1}\n${fmtSubTime(c.start, ',')} --> ${fmtSubTime(c.end, ',')}\n${c.text}`).join('\n\n');
+  }
+  return { detected, count: cues.length, output };
+}
+
 /* ---------- 1. Standard Text Primitives ---------- */
 const TEXT_BLOCKS = {
   'trim':{name:'Trim lines',fn:t=>t.split('\n').map(l=>l.trim()).join('\n')},
@@ -1726,6 +1953,7 @@ const TEXT_BLOCKS = {
   'strip-invisible':{name:'Strip invisible/zero-width chars',fn:t=>stripInvisibleChars(t)},
   'redact-pii':{name:'Redact secrets & PII',param:{label:'label or mask',def:'label'},fn:(t,p)=>redactPii(t,{mode:String(p||'label').trim()==='mask'?'mask':'label'}).text},
   'html-to-md':{name:'HTML → Markdown (LLM clean)',fn:t=>htmlToMarkdown(t)},
+  'clean-urls':{name:'Strip URL tracking params & unwrap',fn:t=>cleanUrls(t).text},
   'token-count':{name:'Estimate LLM tokens (JSON)',outputType:'json',fn:t=>{const r=estimateTokens(t);return {chars:r.chars,words:r.words,o200k:r.o200k,cl100k:r.cl100k,claude:r.claude,gemini:r.gemini};}},
   'base64-enc':{name:'Base64 encode',fn:t=>b64enc(t)},
   'base64-dec':{name:'Base64 decode',fn:t=>b64dec(t)},
@@ -2212,7 +2440,7 @@ const wand = {
   codegen: { fromJson: generateTypesFromJson },
   sql: { format: formatSql, minify: minifySql },
   x509: { parsePem: parseX509Pem },
-  text: { inspectInvisible: inspectInvisibleChars, stripInvisible: stripInvisibleChars, redactPii, htmlToMarkdown, estimateTokens },
+  text: { inspectInvisible: inspectInvisibleChars, stripInvisible: stripInvisibleChars, redactPii, htmlToMarkdown, estimateTokens, cleanUrls, parseEmailHeaders, auditEnv: auditAndConvertEnv, convertSubtitles },
   barcode: { encode: encodeBarcode, toSvg: barcodeToSvg },
   bank: { parseRows: parseBankStatementRows, toCsv: bankTransactionsToCsv },
   export: { toStandaloneHtml },
