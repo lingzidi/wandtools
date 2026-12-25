@@ -61,7 +61,7 @@ export const TOOLS = [
 ['image-compressor','Image Compressor (Local TinyPNG)','Image','▣','True PNG-8 quantization, JPEG/WebP, split compare & target KB','Shrink PNGs by 50–75% using local Median-Cut PNG-8 quantization, or compress JPEG/WebP to a target KB with a Before/After split slider and batch ZIP download.','tinypng alternative,png compressor,image compressor,compress to target kb,offline tinypng'],
 ['image-to-base64','Image to Base64','Image','b64','Turn an image into a data URI','Convert an image file to a Base64 data URI for embedding in HTML or CSS, with size reporting.','image to base64,data uri'],
 ['favicon-generator','Favicon Generator','Image','★','Make favicons from text or emoji','Design a simple favicon from a letter or emoji and download 512, 192, 180, 32 and 16 pixel PNGs.','favicon generator,icon generator'],
-['background-remover','Background Remover','Image','✂','Remove backgrounds — on-device ISNet AI (people, products, pets) & solid-color modes','Cut out people, hair, products, pets, or objects locally with the 1024px ISNet AI matting model (Fast 8-bit or HD FP16) and a Before/After split slider — or strip solid studio backdrops offline. Zero uploads.','remove background,background remover,transparent png,ai background removal local,remove.bg alternative'],
+['background-remover','Background Remover','Image','✂','Remove backgrounds — on-device Open RMBG (Apache-2.0) & ISNet AI + solid-color modes','Cut out people, fine hair, products, pets, or objects locally with Open RMBG (1024px, Apache-2.0) or ISNet AI (Fast/HD) and a Before/After split slider — or strip solid studio backdrops offline. Zero uploads.','remove background,background remover,ormbg browser,transparent png,ai background removal local,remove.bg alternative'],
 ['image-format-converter','Image Format Converter','Image','PNG','Batch-convert PNG, JPG, WebP, BMP and AVIF','Convert images between PNG, JPEG, WebP, BMP and AVIF in batches, control quality, and download everything as a ZIP. Files are processed locally and never uploaded.','image converter,png to jpg,jpg to png,webp converter'],
 ['heic-converter','HEIC to JPG / PNG (Batch)','Image','HEIC','Batch-convert iPhone HEIC/HEIF photos locally','Convert Apple iPhone HEIC/HEIF photos to JPEG, PNG, or WebP in batches with ZIP download on Chrome, Firefox, Edge, and Safari. Decoded locally in your browser — never uploaded.','heic to jpg,heic to png,iphone photo converter,batch heic converter'],
 ['image-resizer-cropper','Image Resizer & Cropper','Image','✂','Interactive crop, aspect-ratio presets & exact pixel resize','Crop visually with drag handles or aspect presets (1:1, 16:9, 4:5, OG 1200×630) and resize to exact pixels on Canvas — no upload, no paywall, no watermark.','image cropper,image resizer,crop photo online,resize image px'],
@@ -471,7 +471,7 @@ await copyFile(path.join(root, 'public', 'assets', 'wand-sdk.js'), path.join(pkg
 await copyFile(path.join(root, 'LICENSE-sdk'), path.join(pkgDir, 'LICENSE'));
 
 // Generate offline-first PWA Service Worker
-const swCache = `wandtools-v14-${TODAY}`;
+const swCache = `wandtools-v15-${TODAY}`;
 const swUrls = ['/', '/trials/', '/community/', '/sdk/', '/embed/', '/tools/pipeline-builder/', `/assets/style.css?v=${H.css}`, `/assets/wand-sdk.js?v=${H.sdk}`, `/assets/app.js?v=${H.app}`, '/assets/wand-sdk.js', '/favicon.ico', '/favicon.svg', '/manifest.webmanifest'];
 await writeFile(path.join(dist, 'sw.js'), `const CACHE = ${JSON.stringify(swCache)};
 const CORE = ${JSON.stringify(swUrls)};

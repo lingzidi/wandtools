@@ -1510,7 +1510,11 @@ IMPL['background-remover']=()=>{
     'https://cdn.jsdelivr.net/npm/@imgly/background-removal@1.7.0/+esm',
     'https://esm.sh/@imgly/background-removal@1.7.0'
   ];
-  let imglyMod=null;
+  const TFJS_CDNS=[
+    'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3/+esm',
+    'https://esm.sh/@huggingface/transformers@3'
+  ];
+  let imglyMod=null,ormbgPipe=null;
   const ensureImgly=async()=>{
     if(imglyMod)return imglyMod;
     let lastErr;
@@ -1520,9 +1524,23 @@ IMPL['background-remover']=()=>{
     }
     throw lastErr||new Error('Failed to load AI background removal module');
   };
+  const ensureOrmbg=async(onProg)=>{
+    if(ormbgPipe)return ormbgPipe;
+    let tf=null,lastErr;
+    for(const u of TFJS_CDNS){
+      try{tf=await import(u);if(typeof tf.pipeline==='function')break;}
+      catch(e){lastErr=e;}
+    }
+    if(!tf)throw lastErr||new Error('Failed to load Transformers.js v3');
+    const progress_callback=p=>{
+      if(p&&p.status==='progress'&&typeof p.progress==='number')onProg?.(Math.min(96,Math.round(p.progress)),`Downloading Open RMBG (1024px, Apache-2.0)… ${Math.round(p.progress)}%`);
+    };
+    ormbgPipe=await tf.pipeline('background-removal','onnx-community/ormbg-ONNX',{device:'wasm',dtype:'q8',progress_callback});
+    return ormbgPipe;
+  };
 
   box.innerHTML=`
-  <div style="margin-bottom:10px"><span class="badge badge-safe">🔒 Local ISNet AI (1024px) · People, Products, Pets &amp; Objects · Zero Uploads</span></div>
+  <div style="margin-bottom:10px"><span class="badge badge-safe">🔒 Local AI (ISNet &amp; Open RMBG · 1024px) · Zero Uploads</span></div>
   <div class="drop" id="brDrop" tabindex="0">Drop an image, click to choose, or press <kbd>Ctrl V</kbd> to paste<br><small>PNG · JPG · WebP — runs ISNet AI locally via WebAssembly/WebGPU (no server upload)</small></div>
   <input type="file" id="brFile" accept="image/*" hidden>
   <div class="btns" style="margin:10px 0">
@@ -1543,8 +1561,9 @@ IMPL['background-remover']=()=>{
     $('#brStage').innerHTML=`
     <div class="row" style="margin-top:10px">
       <div><label class="lbl">Mode</label><select id="brMode">
-        <option value="ai-fast" selected>AI Universal — Fast (ISNet 8-bit, ~40 MB)</option>
-        <option value="ai-hd">AI Universal — HD Quality (ISNet FP16, ~80 MB)</option>
+        <option value="ai-fast" selected>AI Fast — ISNet 8-bit (~40 MB)</option>
+        <option value="ai-hd">AI HD — ISNet FP16 (~80 MB)</option>
+        <option value="ormbg">AI Open RMBG — 1024px (Apache-2.0 · ~42 MB)</option>
         <option value="solid">Solid Background (Instant, Offline)</option>
       </select></div>
       <div id="brTolWrap" hidden><label class="lbl">Tolerance: <span id="brTolVal">38</span></label>
@@ -1572,7 +1591,7 @@ IMPL['background-remover']=()=>{
       <button type="button" class="btn" id="brCopy" disabled>📋 Copy PNG</button>
       <button type="button" class="btn" id="brRerun">↻ Re-run</button>
     </div>
-    <p style="color:var(--muted);font-size:12.5px">AI mode runs the <strong>ISNet</strong> neural matting model (<code>@imgly/background-removal</code>, AGPL-3.0) locally via WebAssembly/WebGPU — works on people, hair, pets, products, and objects. First run caches the model in your browser; your photo never leaves your device.</p>`;
+    <p style="color:var(--muted);font-size:12.5px">AI modes run locally in your browser: <strong>ISNet</strong> (<code>@imgly/background-removal</code>, AGPL-3.0) or <strong>Open RMBG</strong> (<code>onnx-community/ormbg-ONNX</code>, Apache-2.0 via Transformers.js v3) for people, hair, pets &amp; products. First run caches weights locally; your photo never leaves your device.</p>`;
 
     $('#brOrigImg').src=src.toDataURL('image/png');
     // Interactive Before/After split slider
@@ -1662,10 +1681,39 @@ IMPL['background-remover']=()=>{
       }
     };
 
+    const ormbgRun=async()=>{
+      $('#brErr').textContent='';$('#brProgWrap').hidden=false;$('#brProg').style.width='6%';
+      const t0=performance.now();
+      let srcUrl=null;
+      try{
+        setStatus('Loading Open RMBG (1024px, Apache-2.0) via Transformers.js…');
+        const seg=await ensureOrmbg((pct,msg)=>{
+          $('#brProg').style.width=Math.max(8,pct)+'%';setStatus(msg);
+        });
+        setStatus('Running Open RMBG 1024px matting locally…');
+        $('#brProg').style.width='92%';
+        const srcBlob=await new Promise(r=>src.toBlob(r,'image/png'));
+        srcUrl=URL.createObjectURL(srcBlob);
+        const [outImg]=await seg([srcUrl]);
+        const outBlob=await outImg.toBlob();
+        const outBmp=await createImageBitmap(outBlob);
+        const c=document.createElement('canvas');c.width=W;c.height=H;
+        c.getContext('2d').drawImage(outBmp,0,0,W,H);outBmp.close();
+        cutout=c;compose();
+        $('#brProg').style.width='100%';
+        setStatus(`✓ Done in ${((performance.now()-t0)/1000).toFixed(2)}s (Open RMBG · 1024px, ${W}×${H}px). Drag the split line to compare.`);
+      }catch(e){
+        const msg=e&&e.message?e.message:String(e);
+        $('#brErr').textContent='Open RMBG error: '+msg+' — try ISNet Fast or Solid Background mode.';
+        setStatus('');
+      }finally{if(srcUrl)URL.revokeObjectURL(srcUrl);}
+    };
+
     const run=()=>{
       const m=$('#brMode').value;
       $('#brTolWrap').hidden=m!=='solid';
       if(m==='solid')solidRun();
+      else if(m==='ormbg')ormbgRun();
       else aiRun(m==='ai-hd');
     };
     $('#brMode').addEventListener('change',run);
