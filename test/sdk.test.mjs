@@ -260,10 +260,11 @@ const csvQb = wand.bank.toCsv([{ date: '2026-11-02', description: 'Coffee', debi
 assert.ok(csvQb.includes('2026-11-02,Coffee,-45.50'), 'QuickBooks signed CSV failed');
 
 // 8b. htmlToMarkdown & estimateTokens unit + pipeline tests
-const mdOut = wand.text.htmlToMarkdown('<nav>Skip me</nav><main><h1>Hello &amp; Welcome</h1><p><strong>Bold</strong> and <em>italic</em> <a href="https://example.com">link</a></p><ul><li>One</li><li>Two</li></ul><table><tr><th>A</th><th>B</th></tr><tr><td>1</td><td>2</td></tr></table><script>alert(1)</script></main><footer>Bye</footer>');
+const mdOut = wand.text.htmlToMarkdown('<nav>Skip me</nav><main><h1>Hello &amp; Welcome</h1><p><strong>Bold</strong> and <em>italic</em> <a href="https://example.com">link</a></p><ul><li>One</li><li>Two</li></ul><table><tr><th>A</th><th>B</th></tr><tr><td>1</td><td>2</td></tr></table><pre><code class="language-ts">const ok = true;</code></pre><script>alert(1)</script></main><footer>Bye</footer>');
 assert.ok(mdOut.includes('# Hello & Welcome'), 'htmlToMarkdown heading/entity failed: ' + mdOut);
 assert.ok(mdOut.includes('**Bold**') && mdOut.includes('*italic*') && mdOut.includes('[link](https://example.com)'), 'htmlToMarkdown inline failed');
 assert.ok(mdOut.includes('- One') && mdOut.includes('| A | B |') && mdOut.includes('| 1 | 2 |'), 'htmlToMarkdown list/table failed');
+assert.ok(mdOut.includes('```ts\nconst ok = true;\n```'), 'htmlToMarkdown code fence language failed: ' + mdOut);
 assert.ok(!mdOut.includes('Skip me') && !mdOut.includes('alert(1)') && !mdOut.includes('Bye'), 'htmlToMarkdown boilerplate strip failed');
 
 const tokEn = wand.text.estimateTokens('Hello world, this is a quick LLM token test.');
@@ -306,7 +307,7 @@ for (const alt of ['tinypng', 'cyberchef', 'it-tools']) {
   assert.ok(fs.existsSync(path.join(root, 'dist/alternatives', alt, 'index.html')), `Missing /alternatives/${alt}/`);
   assert.ok(sitemap.includes(`/alternatives/${alt}/`), `Missing /alternatives/${alt}/ in sitemap.xml`);
 }
-for (const slug of ['pdf-merge-split', 'heic-converter', 'pii-redactor', 'image-resizer-cropper', 'image-ocr', 'doc-to-markdown', 'llm-token-counter', 'pdf-to-images', 'zip-tool', 'video-to-mp3', 'pdf-sign-watermark', 'images-to-pdf', 'barcode-labels', 'hk-id-watermark', 'bank-statement-csv', 'pdf-compressor', 'image-redactor', 'passport-photo', 'mp3-cutter', 'video-to-gif', 'pdf-compare', 'pdf-protect-unlock', 'pdf-page-organizer', 'sqlite-viewer', 'metadata-remover', 'ai-chat-viewer', 'email-header-analyzer', 'env-auditor', 'url-cleaner', 'audio-converter', 'video-compressor', 'video-frame-extractor', 'subtitle-converter', 'image-stitcher-grid', 'batch-image-watermark']) {
+for (const slug of ['pdf-merge-split', 'heic-converter', 'pii-redactor', 'image-resizer-cropper', 'image-ocr', 'doc-to-markdown', 'llm-token-counter', 'pdf-to-images', 'zip-tool', 'video-to-mp3', 'pdf-sign-watermark', 'images-to-pdf', 'barcode-labels', 'hk-id-watermark', 'bank-statement-csv', 'pdf-compressor', 'image-redactor', 'passport-photo', 'mp3-cutter', 'video-to-gif', 'pdf-compare', 'pdf-protect-unlock', 'pdf-page-organizer', 'sqlite-viewer', 'metadata-remover', 'ai-chat-viewer', 'email-header-analyzer', 'env-auditor', 'url-cleaner', 'audio-converter', 'video-compressor', 'video-frame-extractor', 'subtitle-converter', 'image-stitcher-grid', 'batch-image-watermark', 'pdf-redactor', 'csv-excel-merger', 'av-hardware-test', 'qr-scanner', 'html-to-markdown']) {
   assert.ok(fs.existsSync(path.join(root, 'dist/tools', slug, 'index.html')), `Missing /tools/${slug}/`);
   assert.ok(sitemap.includes(`/tools/${slug}/`), `Missing /tools/${slug}/ in sitemap.xml`);
 }

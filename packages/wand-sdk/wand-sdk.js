@@ -1086,8 +1086,9 @@ function htmlToMarkdown(html, opts = {}) {
     const codeMatch = inner.match(/<code\b([^>]*)>([\s\S]*?)<\/code>/i);
     let body = inner;
     if (codeMatch) {
-      const clsMatch = codeMatch[1].match(/(?:class|data-lang)=["'][^"']*(?:lang(?:uage)?-)?([a-zA-Z0-9_+#.-]+)[^"']*["']/i);
-      if (clsMatch) lang = clsMatch[1].toLowerCase().replace(/^language-/, '').replace(/^lang-/, '');
+      const clsMatch = codeMatch[1].match(/(?:language-|lang-)([a-zA-Z0-9_+#.-]+)/i)
+        || codeMatch[1].match(/data-lang=["']([a-zA-Z0-9_+#.-]+)["']/i);
+      if (clsMatch) lang = clsMatch[1].toLowerCase();
       body = codeMatch[2];
     }
     body = decodeHtmlEntities(body.replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, '')).replace(/^\n+|\n+$/g, '');

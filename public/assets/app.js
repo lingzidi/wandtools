@@ -7089,6 +7089,765 @@ IMPL['batch-image-watermark']=()=>{
   });
 };
 
+/* ---------- v0.10.0: PDF Redactor (True Flatten — Text Permanently Destroyed) ---------- */
+IMPL['pdf-redactor']=()=>{
+  let pdfBytes=null,pdfName='document',pdfDocJs=null,numPages=0,curPage=1;
+  let boxesByPage={}; // { [pageNum]: [{x,y,w,h,auto?}] } normalized 0..1 top-left
+  let basePageCanvas=null,dragS=null,dragC=null;
+
+  box.innerHTML=`
+  <div style="margin-bottom:10px"><span class="badge badge-safe">🔒 True Flatten Redaction · Unlimited Pages · Redacted text is permanently destroyed</span></div>
+  <div class="drop" id="prDrop">Drop a PDF here, or click to choose<br><small>Auto-detects emails, phones, cards, HKID/SSN &amp; custom keywords, or draw manual boxes</small></div>
+  <input type="file" id="prFile" accept="application/pdf,.pdf" hidden>
+  <div class="btns" style="margin:10px 0">
+    <button type="button" class="btn btn-sm" id="prSample">Load sample PII Contract PDF</button>
+  </div>
+  <div id="prControls" hidden>
+    <div class="tool-box" style="padding:12px 14px;margin-bottom:12px">
+      <div class="lbl" style="margin-bottom:6px">Auto-Find Sensitive Info Across All Pages</div>
+      <div class="checks" style="display:flex;gap:14px;flex-wrap:wrap;margin-bottom:8px">
+        <label><input type="checkbox" id="prEmails" checked> Emails</label>
+        <label><input type="checkbox" id="prPhones" checked> Phones</label>
+        <label><input type="checkbox" id="prCards" checked> Credit Cards</label>
+        <label><input type="checkbox" id="prIds" checked> HKID / SSN</label>
+        <label><input type="checkbox" id="prKeys" checked> API Keys / JWTs</label>
+      </div>
+      <div class="row" style="align-items:end">
+        <div><label class="lbl">Custom Keywords (comma-separated, optional)</label><input type="text" id="prKw" placeholder="e.g. Project Orion, Alice Chan, 18,000"></div>
+        <div class="btns" style="margin:0">
+          <button type="button" class="btn primary btn-sm" id="prAutoBtn">🔍 Auto-Find &amp; Mark</button>
+          <button type="button" class="btn btn-sm" id="prUndo">↩ Undo Box</button>
+          <button type="button" class="btn btn-sm" id="prClearPg">Clear Page</button>
+        </div>
+      </div>
+    </div>
+    <div class="demo-head" style="margin-bottom:8px">
+      <strong style="font-size:13.5px">Drag on page to draw extra redaction boxes <span id="prCount" class="badge">0 boxes</span></strong>
+      <div style="display:flex;gap:6px;align-items:center">
+        <button type="button" class="btn btn-sm" id="prPrev">‹</button>
+        <span id="prPgLbl" style="font-size:13px;color:var(--muted)">Page 1 / 1</span>
+        <button type="button" class="btn btn-sm" id="prNext">›</button>
+      </div>
+    </div>
+    <div style="text-align:center"><div class="sig-stage"><canvas id="prCv"></canvas></div></div>
+    <div class="row" style="margin-top:12px;align-items:center">
+      <label style="display:flex;gap:7px;align-items:center;cursor:pointer"><input type="checkbox" id="prFlatAll"> Flatten ALL pages (default: flatten marked pages only)</label>
+      <div class="btns" style="margin:0;justify-content:flex-end">
+        <button type="button" class="btn primary" id="prExport">█ Flatten &amp; Download Redacted PDF</button>
+      </div>
+    </div>
+  </div>
+  <p id="prStatus" style="color:var(--muted);font-size:13.5px;margin:6px 0"></p>
+  <p class="err" id="prErr"></p>`;
+
+  const totalBoxes=()=>Object.values(boxesByPage).reduce((a,b)=>a+b.length,0);
+  const drawOverlay=()=>{
+    if(!basePageCanvas)return;
+    const cv=$('#prCv');cv.width=basePageCanvas.width;cv.height=basePageCanvas.height;
+    const ctx=cv.getContext('2d');ctx.drawImage(basePageCanvas,0,0);
+    const list=[...(boxesByPage[curPage]||[])];
+    if(dragS&&dragC)list.push({x:Math.min(dragS.x,dragC.x),y:Math.min(dragS.y,dragC.y),w:Math.abs(dragC.x-dragS.x),h:Math.abs(dragC.y-dragS.y),live:true});
+    for(const b of list){
+      const rx=b.x*cv.width,ry=b.y*cv.height,rw=b.w*cv.width,rh=b.h*cv.height;
+      ctx.fillStyle=b.live?'rgba(0,0,0,0.75)':'#000000';
+      ctx.fillRect(rx,ry,rw,rh);
+      if(b.live){ctx.strokeStyle='#f5c542';ctx.lineWidth=2;ctx.strokeRect(rx,ry,rw,rh);}
+    }
+    $('#prCount').textContent=`${totalBoxes()} box(es) total · ${(boxesByPage[curPage]||[]).length} on p.${curPage}`;
+  };
+  const renderPage=async pNum=>{
+    if(!pdfDocJs)return;
+    curPage=Math.max(1,Math.min(numPages,pNum));
+    $('#prPgLbl').textContent=`Page ${curPage} / ${numPages}`;
+    const page=await pdfDocJs.getPage(curPage);
+    const vp1=page.getViewport({scale:1});
+    const maxW=Math.min(680,Math.max(300,box.clientWidth-60));
+    const vp=page.getViewport({scale:maxW/vp1.width});
+    const off=document.createElement('canvas');off.width=Math.round(vp.width);off.height=Math.round(vp.height);
+    const oCtx=off.getContext('2d');oCtx.fillStyle='#ffffff';oCtx.fillRect(0,0,off.width,off.height);
+    await page.render({canvasContext:oCtx,viewport:vp}).promise;
+    basePageCanvas=off;drawOverlay();
+  };
+  const loadPdf=async(bytes,name)=>{
+    $('#prErr').textContent='';$('#prStatus').textContent='Loading PDF.js preview…';
+    try{
+      pdfBytes=bytes;pdfName=(name||'document').replace(/\.pdf$/i,'');boxesByPage={};
+      const lib=await ensurePdfJs();
+      pdfDocJs=await lib.getDocument({data:bytes.slice()}).promise;
+      numPages=pdfDocJs.numPages;curPage=1;
+      $('#prControls').hidden=false;
+      await renderPage(1);
+      $('#prStatus').textContent=`✓ Loaded ${name} (${numPages} page(s), ${fmtSize(bytes.byteLength)}). Click Auto-Find or drag boxes.`;
+    }catch(e){$('#prErr').textContent=e.message;$('#prStatus').textContent='';}
+  };
+
+  const cv=$('#prCv');
+  const pt=e=>{const r=cv.getBoundingClientRect();return{x:Math.max(0,Math.min(1,(e.clientX-r.left)/r.width)),y:Math.max(0,Math.min(1,(e.clientY-r.top)/r.height))};};
+  cv.addEventListener('pointerdown',e=>{if(!basePageCanvas)return;dragS=pt(e);dragC=dragS;cv.setPointerCapture(e.pointerId);});
+  cv.addEventListener('pointermove',e=>{if(dragS){dragC=pt(e);drawOverlay();}});
+  cv.addEventListener('pointerup',()=>{
+    if(dragS&&dragC){
+      const x=Math.min(dragS.x,dragC.x),y=Math.min(dragS.y,dragC.y),w=Math.abs(dragC.x-dragS.x),h=Math.abs(dragC.y-dragS.y);
+      if(w>0.008&&h>0.008){(boxesByPage[curPage]=boxesByPage[curPage]||[]).push({x,y,w,h});}
+    }
+    dragS=null;dragC=null;drawOverlay();
+  });
+
+  $('#prAutoBtn').addEventListener('click',async()=>{
+    if(!pdfDocJs)return;
+    $('#prStatus').textContent='Scanning all pages for sensitive patterns…';
+    const opts={emails:$('#prEmails').checked,phones:$('#prPhones').checked,cards:$('#prCards').checked,ids:$('#prIds').checked,keys:$('#prKeys').checked,ips:false};
+    const kws=$('#prKw').value.split(',').map(s=>s.trim().toLowerCase()).filter(Boolean);
+    let hits=0;
+    for(let p=1;p<=numPages;p++){
+      const page=await pdfDocJs.getPage(p);
+      const vp=page.getViewport({scale:1});
+      const tc=await page.getTextContent();
+      for(const it of tc.items){
+        const str=String(it.str||'');
+        if(!str.trim())continue;
+        const piiHit=window.wand.text.redactPii(str,opts).total>0;
+        const kwHit=kws.some(k=>str.toLowerCase().includes(k));
+        if(piiHit||kwHit){
+          const x=it.transform[4]/vp.width;
+          const h=Math.max(10,Math.abs(it.transform[3]||it.height||12));
+          const y=(vp.height-it.transform[5]-h*0.92)/vp.height;
+          const w=Math.max(20,(it.width||str.length*h*0.55))/vp.width;
+          (boxesByPage[p]=boxesByPage[p]||[]).push({
+            x:Math.max(0,x-0.004),y:Math.max(0,y-0.003),
+            w:Math.min(1-Math.max(0,x-0.004),w+0.008),h:Math.min(1,(h*1.25)/vp.height),auto:true
+          });
+          hits++;
+        }
+      }
+    }
+    drawOverlay();
+    $('#prStatus').textContent=`✓ Auto-Find marked ${hits} sensitive text box(es) across ${numPages} page(s).`;
+  });
+
+  $('#prExport').addEventListener('click',async()=>{
+    if(!pdfBytes||!pdfDocJs)return;
+    $('#prErr').textContent='';$('#prExport').disabled=true;$('#prStatus').textContent='Flattening redacted pages to pixels so text is truly gone…';
+    try{
+      const {PDFDocument}=await ensurePdfLib();
+      const srcDoc=await PDFDocument.load(pdfBytes);
+      const outDoc=await PDFDocument.create();
+      const flatAll=$('#prFlatAll').checked;
+      let flatCount=0;
+      for(let p=1;p<=numPages;p++){
+        const pageBoxes=boxesByPage[p]||[];
+        if(flatAll||pageBoxes.length>0){
+          flatCount++;
+          const page=await pdfDocJs.getPage(p);
+          const vp1=page.getViewport({scale:1});
+          const vp=page.getViewport({scale:2}); // 144 DPI crisp flatten
+          const c=document.createElement('canvas');c.width=Math.round(vp.width);c.height=Math.round(vp.height);
+          const ctx=c.getContext('2d');ctx.fillStyle='#ffffff';ctx.fillRect(0,0,c.width,c.height);
+          await page.render({canvasContext:ctx,viewport:vp}).promise;
+          ctx.fillStyle='#000000';
+          for(const b of pageBoxes)ctx.fillRect(b.x*c.width,b.y*c.height,b.w*c.width,b.h*c.height);
+          const jb=await new Promise(r=>c.toBlob(r,'image/jpeg',0.92));
+          const img=await outDoc.embedJpg(await jb.arrayBuffer());
+          const np=outDoc.addPage([vp1.width,vp1.height]);
+          np.drawImage(img,{x:0,y:0,width:vp1.width,height:vp1.height});
+        }else{
+          const [cp]=await outDoc.copyPages(srcDoc,[p-1]);
+          outDoc.addPage(cp);
+        }
+      }
+      const out=await outDoc.save({useObjectStreams:true});
+      const outName=`${pdfName}-redacted.pdf`;
+      download(outName,new Blob([out],{type:'application/pdf'}),'application/pdf');
+      $('#prStatus').textContent=`✓ Exported ${outName} (${fmtSize(out.byteLength)}, ${flatCount} page(s) flattened — underlying text permanently removed)`;
+    }catch(e){$('#prErr').textContent=e.message;$('#prStatus').textContent='';}
+    finally{$('#prExport').disabled=false;}
+  });
+
+  const d=$('#prDrop'),f=$('#prFile');
+  d.addEventListener('click',()=>f.click());
+  d.addEventListener('dragover',e=>{e.preventDefault();d.classList.add('over');});
+  d.addEventListener('dragleave',()=>d.classList.remove('over'));
+  d.addEventListener('drop',async e=>{e.preventDefault();d.classList.remove('over');const fl=e.dataTransfer.files[0];if(fl)loadPdf(new Uint8Array(await fl.arrayBuffer()),fl.name);});
+  f.addEventListener('change',async()=>{const fl=f.files[0];if(fl)loadPdf(new Uint8Array(await fl.arrayBuffer()),fl.name);});
+  $('#prPrev').addEventListener('click',()=>renderPage(curPage-1));
+  $('#prNext').addEventListener('click',()=>renderPage(curPage+1));
+  $('#prUndo').addEventListener('click',()=>{if(boxesByPage[curPage]?.length){boxesByPage[curPage].pop();drawOverlay();}});
+  $('#prClearPg').addEventListener('click',()=>{boxesByPage[curPage]=[];drawOverlay();});
+  $('#prSample').addEventListener('click',()=>{
+    const ps=(x,y,t,sz=11)=>`BT /F1 ${sz} Tf ${x} ${y} Td (${t}) Tj ET`;
+    const s=[
+      ps(50,765,'TENANCY & CLIENT VERIFICATION FORM',16),
+      ps(50,725,'Tenant Name: Alice Chan'),
+      ps(50,700,'Email:'),ps(110,700,'alice.chan@acme-hk.example'),
+      ps(50,675,'Phone:'),ps(110,675,'+852 9123 4567'),
+      ps(50,650,'HKID:'),ps(110,650,'Z123456(7)'),
+      ps(50,625,'API Token:'),ps(130,625,'sk-proj-98a7f1c2e3d4b5a690817263'),
+      ps(50,590,'Property: Flat 12B, Harbour View Tower, Hong Kong')
+    ].join('\n');
+    loadPdf(makePdfFromStreams([s]),'sample-pii-form.pdf');
+  });
+};
+
+/* ---------- v0.10.0: CSV / Excel (.xlsx) Merger & Dedupe (pure JS, unlimited rows) ---------- */
+IMPL['csv-excel-merger']=()=>{
+  let sources=[]; // {name, headers, rows: Record<string,string>[]}
+  let mergedHeaders=[],mergedRows=[];
+
+  const parseCsvText=(txt,delim=',')=>{
+    const rows=[];let row=[],cur='',inQ=false;
+    const s=String(txt||'').replace(/^\uFEFF/,'').replace(/\r\n?/g,'\n');
+    for(let i=0;i<s.length;i++){
+      const c=s[i];
+      if(inQ){
+        if(c==='"'&&s[i+1]==='"'){cur+='"';i++;}
+        else if(c==='"')inQ=false;
+        else cur+=c;
+      }else{
+        if(c==='"')inQ=true;
+        else if(c===delim){row.push(cur);cur='';}
+        else if(c==='\n'){row.push(cur);rows.push(row);row=[];cur='';}
+        else cur+=c;
+      }
+    }
+    if(cur.length||row.length){row.push(cur);rows.push(row);}
+    const clean=rows.filter(r=>r.some(c=>String(c).trim()!==''));
+    if(!clean.length)return {headers:[],rows:[]};
+    const headers=clean[0].map((h,i)=>String(h||'').trim()||`Column_${i+1}`);
+    const objs=clean.slice(1).map(r=>Object.fromEntries(headers.map((h,i)=>[h,r[i]??''])));
+    return {headers,rows:objs};
+  };
+  const parseXlsxBuffer=async ab=>{
+    const {entries}=readZip(ab);
+    const dec=new TextDecoder(),parser=new DOMParser();
+    const ssEntry=entries.find(e=>e.name.toLowerCase()==='xl/sharedstrings.xml');
+    const shared=[];
+    if(ssEntry){
+      const ssDoc=parser.parseFromString(dec.decode(await ssEntry.bytes()),'application/xml');
+      for(const si of [...ssDoc.getElementsByTagName('si')])shared.push([...si.getElementsByTagName('t')].map(t=>t.textContent||'').join(''));
+    }
+    const shEntry=entries.find(e=>/^xl\/worksheets\/sheet1\.xml$/i.test(e.name))||entries.find(e=>/^xl\/worksheets\/sheet\d+\.xml$/i.test(e.name));
+    if(!shEntry)throw new Error('No worksheet found in .xlsx file');
+    const shDoc=parser.parseFromString(dec.decode(await shEntry.bytes()),'application/xml');
+    const colIdx=ref=>{const m=String(ref||'').match(/^([A-Z]+)/i);if(!m)return 0;let n=0;for(const ch of m[1].toUpperCase())n=n*26+(ch.charCodeAt(0)-64);return n-1;};
+    const grid=[];
+    for(const rEl of [...shDoc.getElementsByTagName('row')]){
+      const arr=[];
+      for(const cEl of [...rEl.getElementsByTagName('c')]){
+        const idx=colIdx(cEl.getAttribute('r'));
+        const t=cEl.getAttribute('t');
+        const vEl=cEl.getElementsByTagName('v')[0];
+        let val=vEl?vEl.textContent:'';
+        if(t==='s')val=shared[Number(val)]??'';
+        else if(t==='inlineStr')val=[...cEl.getElementsByTagName('t')].map(x=>x.textContent||'').join('');
+        arr[idx]=val;
+      }
+      if(arr.some(x=>x!==undefined&&String(x).trim()!==''))grid.push(arr);
+    }
+    if(!grid.length)return {headers:[],rows:[]};
+    const headers=grid[0].map((h,i)=>String(h||'').trim()||`Column_${i+1}`);
+    const objs=grid.slice(1).map(r=>Object.fromEntries(headers.map((h,i)=>[h,r[i]??''])));
+    return {headers,rows:objs};
+  };
+
+  box.innerHTML=`
+  <div style="margin-bottom:10px"><span class="badge badge-safe">🔒 100% Local · Aligns CSV / TSV / .xlsx by Header · Unlimited Row Export</span></div>
+  <div class="drop" id="cmDrop">Drop multiple <strong>.csv</strong>, <strong>.tsv</strong>, or <strong>.xlsx</strong> files here<br><small>Aligns mismatched column orders by header name, removes duplicates &amp; exports unlimited rows</small></div>
+  <input type="file" id="cmFiles" accept=".csv,.tsv,.xlsx,text/csv" multiple hidden>
+  <div class="btns" style="margin:10px 0">
+    <button type="button" class="btn btn-sm" id="cmSample">Load 3 sample customer CSVs (with duplicates)</button>
+    <button type="button" class="btn btn-sm" id="cmClear">Clear</button>
+  </div>
+  <div id="cmFileList" class="pill-row" style="margin-bottom:10px"></div>
+  <div id="cmStage" hidden>
+    <div class="row" style="margin-bottom:10px">
+      <div><label class="lbl">Deduplicate By</label><select id="cmKey"><option value="__all__">Entire Row (exact duplicate)</option></select></div>
+      <div class="narrow"><label class="lbl">Keep</label><select id="cmKeep"><option value="first" selected>First occurrence</option><option value="last">Last occurrence</option></select></div>
+      <label style="display:flex;gap:7px;align-items:center;cursor:pointer"><input type="checkbox" id="cmCi" checked> Case-insensitive key</label>
+      <label style="display:flex;gap:7px;align-items:center;cursor:pointer"><input type="checkbox" id="cmSrcCol"> Add <code>_source_file</code> col</label>
+    </div>
+    <div id="cmStats" class="row" style="margin-bottom:10px"></div>
+    <div class="btns" style="margin:8px 0">
+      <button type="button" class="btn primary btn-sm" id="cmDlCsv">⬇ Download Merged CSV (Excel UTF-8)</button>
+      <button type="button" class="btn btn-sm" id="cmDlJson">⬇ Download JSON</button>
+      <button type="button" class="btn btn-sm" id="cmCopy">Copy CSV</button>
+    </div>
+    <div id="cmPrev" style="overflow-x:auto;max-height:360px;overflow-y:auto"></div>
+  </div>
+  <p class="err" id="cmErr"></p>`;
+
+  const recompute=()=>{
+    if(!sources.length){$('#cmStage').hidden=true;$('#cmFileList').innerHTML='';return;}
+    $('#cmFileList').innerHTML=sources.map((s,i)=>`<span class="badge">${esc(s.name)} (${s.rows.length} rows) <button type="button" data-cmrm="${i}" style="border:0;background:none;color:inherit;cursor:pointer;padding:0 2px">✕</button></span>`).join('');
+    $$('[data-cmrm]').forEach(b=>b.addEventListener('click',()=>{sources.splice(+b.dataset.cmrm,1);syncKeys();recompute();}));
+    const addSrc=$('#cmSrcCol').checked;
+    const canonMap=new Map(),cols=[];
+    for(const s of sources){
+      for(const h of s.headers){
+        const k=h.toLowerCase();
+        if(!canonMap.has(k)){canonMap.set(k,h);cols.push(h);}
+      }
+    }
+    if(addSrc&&!canonMap.has('_source_file'))cols.push('_source_file');
+    const all=[];
+    for(const s of sources){
+      for(const r of s.rows){
+        const obj={};
+        for(const c of cols)obj[c]='';
+        for(const [k,v] of Object.entries(r)){const ch=canonMap.get(k.toLowerCase());if(ch)obj[ch]=String(v??'');}
+        if(addSrc)obj._source_file=s.name;
+        all.push(obj);
+      }
+    }
+    const keyCol=$('#cmKey').value,ci=$('#cmCi').checked,keepLast=$('#cmKeep').value==='last';
+    const keyOf=row=>{
+      const raw=keyCol==='__all__'?cols.filter(c=>c!=='_source_file').map(c=>row[c]).join('\u0001'):String(row[keyCol]??'').trim();
+      return ci?raw.toLowerCase():raw;
+    };
+    const seen=new Map();
+    if(keepLast){
+      for(let i=all.length-1;i>=0;i--){const k=keyOf(all[i]);if(!seen.has(k))seen.set(k,all[i]);}
+      mergedRows=[...seen.values()].reverse();
+    }else{
+      for(const r of all){const k=keyOf(r);if(!seen.has(k))seen.set(k,r);}
+      mergedRows=[...seen.values()];
+    }
+    mergedHeaders=cols;
+    const dupes=all.length-mergedRows.length;
+    $('#cmStage').hidden=false;
+    $('#cmStats').innerHTML=`
+      <div class="tool-box" style="padding:10px 12px"><div class="lbl">Input Rows</div><div style="font-size:20px;font-weight:800">${all.length.toLocaleString()}</div></div>
+      <div class="tool-box" style="padding:10px 12px"><div class="lbl">Duplicates Removed</div><div style="font-size:20px;font-weight:800;color:var(--warn)">${dupes.toLocaleString()}</div></div>
+      <div class="tool-box" style="padding:10px 12px"><div class="lbl">Merged Unique Rows</div><div style="font-size:20px;font-weight:800;color:var(--green)">${mergedRows.length.toLocaleString()}</div></div>
+      <div class="tool-box" style="padding:10px 12px"><div class="lbl">Aligned Columns</div><div style="font-size:20px;font-weight:800">${cols.length}</div></div>`;
+    const show=mergedRows.slice(0,200);
+    $('#cmPrev').innerHTML=`<table class="stmt-tbl"><thead><tr>${cols.map(c=>`<th>${esc(c)}</th>`).join('')}</tr></thead><tbody>${show.map(r=>`<tr>${cols.map(c=>`<td>${esc(r[c])}</td>`).join('')}</tr>`).join('')}</tbody></table>${mergedRows.length>200?`<p style="color:var(--muted);font-size:12.5px">Showing first 200 of ${mergedRows.length.toLocaleString()} rows — Export includes all rows.</p>`:''}`;
+  };
+  const syncKeys=()=>{
+    const cur=$('#cmKey').value;
+    const set=new Map();
+    for(const s of sources)for(const h of s.headers)if(!set.has(h.toLowerCase()))set.set(h.toLowerCase(),h);
+    $('#cmKey').innerHTML='<option value="__all__">Entire Row (exact duplicate)</option>'+[...set.values()].map(h=>`<option value="${esc(h)}">Column: ${esc(h)}</option>`).join('');
+    if([...set.values()].includes(cur))$('#cmKey').value=cur;
+    else if(set.has('email'))$('#cmKey').value=set.get('email');
+  };
+  const addFiles=async fls=>{
+    $('#cmErr').textContent='';
+    try{
+      for(const f of fls){
+        const ext=(f.name.split('.').pop()||'').toLowerCase();
+        const parsed=ext==='xlsx'?await parseXlsxBuffer(await f.arrayBuffer()):parseCsvText(await f.text(),ext==='tsv'?'\t':',');
+        sources.push({name:f.name,...parsed});
+      }
+      syncKeys();recompute();
+    }catch(e){$('#cmErr').textContent=e.message;}
+  };
+  const toCsv=(bom=true)=>{
+    const cell=v=>{const s=String(v??'');return /[",\n\r]/.test(s)?`"${s.replace(/"/g,'""')}"`:s;};
+    return (bom?'\uFEFF':'')+[mergedHeaders.map(cell).join(','),...mergedRows.map(r=>mergedHeaders.map(c=>cell(r[c])).join(','))].join('\r\n');
+  };
+  const d=$('#cmDrop'),f=$('#cmFiles');
+  d.addEventListener('click',()=>f.click());
+  d.addEventListener('dragover',e=>{e.preventDefault();d.classList.add('over');});
+  d.addEventListener('dragleave',()=>d.classList.remove('over'));
+  d.addEventListener('drop',e=>{e.preventDefault();d.classList.remove('over');addFiles(e.dataTransfer.files);});
+  f.addEventListener('change',()=>addFiles(f.files));
+  ['cmKey','cmKeep','cmCi','cmSrcCol'].forEach(id=>$('#'+id).addEventListener('change',recompute));
+  $('#cmClear').addEventListener('click',()=>{sources=[];recompute();});
+  $('#cmSample').addEventListener('click',()=>{
+    sources=[
+      {name:'leads-q1.csv',...parseCsvText('Name,Email,City\nAlice Chan,alice@acme.hk,Hong Kong\nBob Lee,bob@beta.io,Taipei\nCarol Ho,carol@gamma.co,Singapore')},
+      {name:'leads-q2.csv',...parseCsvText('email,Name,Plan\nALICE@ACME.HK,Alice Chan,Pro\ndavid@delta.dev,David Wong,Starter')},
+      {name:'leads-event.csv',...parseCsvText('Name,Email,City,Plan\nBob Lee,bob@beta.io,Taipei,Enterprise\nEva Ng,eva@omega.hk,Hong Kong,Pro')}
+    ];
+    syncKeys();recompute();
+  });
+  $('#cmDlCsv').addEventListener('click',()=>download('merged-deduped.csv',toCsv(true),'text/csv;charset=utf-8'));
+  $('#cmDlJson').addEventListener('click',()=>download('merged-deduped.json',JSON.stringify(mergedRows,null,2),'application/json'));
+  $('#cmCopy').addEventListener('click',()=>copyText(toCsv(false)));
+};
+
+/* ---------- v0.10.0: Webcam, Mic & Speaker Test (+ Dead-Pixel Screen Check) ---------- */
+IMPL['av-hardware-test']=()=>{
+  let camStream=null,micStream=null,micAc=null,micRaf=0,rec=null,recChunks=[],recUrl=null,spkAc=null;
+  box.innerHTML=`
+  <div style="margin-bottom:10px"><span class="badge badge-safe">🔒 100% Local Hardware Check · Nothing is recorded to any server</span></div>
+  <div class="row" style="align-items:start">
+    <div class="tool-box" style="padding:14px">
+      <div class="demo-head" style="margin-bottom:8px"><strong>📷 1. Webcam Test</strong><span id="avCamInfo" class="badge">Idle</span></div>
+      <div class="btns" style="margin:6px 0">
+        <button type="button" class="btn primary btn-sm" id="avCamStart">Start Camera</button>
+        <button type="button" class="btn btn-sm" id="avCamStop" disabled>Stop</button>
+        <label style="display:flex;gap:5px;align-items:center;font-size:13px;cursor:pointer"><input type="checkbox" id="avMirror" checked> Mirror</label>
+        <button type="button" class="btn btn-sm" id="avSnap" disabled>📸 Snapshot</button>
+      </div>
+      <video id="avVid" autoplay playsinline muted style="width:100%;max-height:240px;border-radius:10px;background:#0f172a;transform:scaleX(-1)"></video>
+      <p class="err" id="avCamErr"></p>
+    </div>
+
+    <div class="tool-box" style="padding:14px">
+      <div class="demo-head" style="margin-bottom:8px"><strong>🎙 2. Microphone Test</strong><span id="avMicInfo" class="badge">Idle</span></div>
+      <div class="btns" style="margin:6px 0">
+        <button type="button" class="btn primary btn-sm" id="avMicStart">Start Mic</button>
+        <button type="button" class="btn btn-sm" id="avMicStop" disabled>Stop</button>
+        <button type="button" class="btn btn-sm" id="avMicRec" disabled>⏺ Record 5s Playback</button>
+      </div>
+      <canvas id="avVu" width="420" height="72" style="width:100%;height:72px;border-radius:10px;background:#14101f;border:1px solid var(--line)"></canvas>
+      <audio id="avMicPlay" controls hidden style="width:100%;margin-top:8px"></audio>
+      <p class="err" id="avMicErr"></p>
+    </div>
+  </div>
+
+  <div class="row" style="margin-top:12px;align-items:start">
+    <div class="tool-box" style="padding:14px">
+      <div class="demo-head" style="margin-bottom:8px"><strong>🔊 3. Speaker &amp; Stereo L/R Test</strong><span id="avSpkInfo" class="badge">Ready</span></div>
+      <div class="btns" style="margin:6px 0">
+        <button type="button" class="btn primary btn-sm" id="avLeft">◀ Left Channel</button>
+        <button type="button" class="btn primary btn-sm" id="avRight">Right Channel ▶</button>
+        <button type="button" class="btn btn-sm" id="avBoth">◀ Both L+R ▶</button>
+        <button type="button" class="btn btn-sm" id="avSweep">〰 Freq Sweep</button>
+      </div>
+      <p style="color:var(--muted);font-size:12.5px;margin:4px 0 0">Uses Web Audio <code>StereoPannerNode</code> to isolate left &amp; right channels — works without microphone permissions.</p>
+    </div>
+
+    <div class="tool-box" style="padding:14px">
+      <div class="demo-head" style="margin-bottom:8px"><strong>🖥 4. Screen Dead-Pixel Test</strong><span class="badge">6 Colors</span></div>
+      <div class="btns" style="margin:6px 0">
+        <button type="button" class="btn primary btn-sm" id="avPixelStart">Start Fullscreen Color Check</button>
+      </div>
+      <p style="color:var(--muted);font-size:12.5px;margin:4px 0 0">Cycles pure Red, Green, Blue, White, Black, and Gray fullscreen. Click or press <kbd>Space</kbd> to advance, <kbd>Esc</kbd> to exit.</p>
+    </div>
+  </div>`;
+
+  const stopCam=()=>{
+    if(camStream){camStream.getTracks().forEach(t=>t.stop());camStream=null;}
+    $('#avVid').srcObject=null;$('#avCamStop').disabled=true;$('#avSnap').disabled=true;$('#avCamInfo').textContent='Stopped';
+  };
+  const stopMic=()=>{
+    if(micRaf){cancelAnimationFrame(micRaf);micRaf=0;}
+    if(micStream){micStream.getTracks().forEach(t=>t.stop());micStream=null;}
+    if(micAc){try{micAc.close();}catch{}micAc=null;}
+    $('#avMicStop').disabled=true;$('#avMicRec').disabled=true;$('#avMicInfo').textContent='Stopped';
+  };
+  window.addEventListener('beforeunload',()=>{stopCam();stopMic();});
+  $('#avMirror').addEventListener('change',()=>{$('#avVid').style.transform=$('#avMirror').checked?'scaleX(-1)':'none';});
+  $('#avCamStart').addEventListener('click',async()=>{
+    $('#avCamErr').textContent='';stopCam();
+    try{
+      camStream=await navigator.mediaDevices.getUserMedia({video:{width:{ideal:1280},height:{ideal:720}},audio:false});
+      const v=$('#avVid');v.srcObject=camStream;
+      const s=camStream.getVideoTracks()[0]?.getSettings()||{};
+      $('#avCamInfo').textContent=`Live · ${s.width||'?'}×${s.height||'?'} ${s.frameRate?Math.round(s.frameRate)+'fps':''}`;
+      $('#avCamStop').disabled=false;$('#avSnap').disabled=false;
+    }catch(e){$('#avCamErr').textContent='Camera unavailable or permission denied: '+e.message;}
+  });
+  $('#avCamStop').addEventListener('click',stopCam);
+  $('#avSnap').addEventListener('click',()=>{
+    const v=$('#avVid');if(!v.videoWidth)return;
+    const c=document.createElement('canvas');c.width=v.videoWidth;c.height=v.videoHeight;
+    const ctx=c.getContext('2d');
+    if($('#avMirror').checked){ctx.translate(c.width,0);ctx.scale(-1,1);}
+    ctx.drawImage(v,0,0);
+    c.toBlob(b=>download('webcam-test.png',b,'image/png'),'image/png');
+  });
+
+  $('#avMicStart').addEventListener('click',async()=>{
+    $('#avMicErr').textContent='';stopMic();
+    try{
+      micStream=await navigator.mediaDevices.getUserMedia({audio:true,video:false});
+      micAc=new (window.AudioContext||window.webkitAudioContext)();
+      const src=micAc.createMediaStreamSource(micStream);
+      const an=micAc.createAnalyser();an.fftSize=512;src.connect(an);
+      const data=new Uint8Array(an.frequencyBinCount);
+      const cv=$('#avVu'),ctx=cv.getContext('2d');
+      $('#avMicStop').disabled=false;$('#avMicRec').disabled=false;$('#avMicInfo').textContent='Listening…';
+      const draw=()=>{
+        if(!micStream)return;
+        an.getByteTimeDomainData(data);
+        let rms=0;for(let i=0;i<data.length;i++){const x=(data[i]-128)/128;rms+=x*x;}
+        rms=Math.sqrt(rms/data.length);
+        const pct=Math.min(100,Math.round(rms*260));
+        $('#avMicInfo').textContent=`Level: ${pct}%`;
+        ctx.fillStyle='#14101f';ctx.fillRect(0,0,cv.width,cv.height);
+        ctx.fillStyle=pct>75?'#fb7185':pct>30?'#4ade80':'#a78bfa';
+        ctx.fillRect(0,cv.height-12,cv.width*(pct/100),12);
+        ctx.strokeStyle='#f5c542';ctx.lineWidth=2;ctx.beginPath();
+        for(let i=0;i<data.length;i++){const x=(i/data.length)*cv.width,y=(data[i]/255)*(cv.height-14);i?ctx.lineTo(x,y):ctx.moveTo(x,y);}
+        ctx.stroke();
+        micRaf=requestAnimationFrame(draw);
+      };
+      draw();
+    }catch(e){$('#avMicErr').textContent='Microphone unavailable or permission denied: '+e.message;}
+  });
+  $('#avMicStop').addEventListener('click',stopMic);
+  $('#avMicRec').addEventListener('click',()=>{
+    if(!micStream)return;
+    recChunks=[];rec=new MediaRecorder(micStream);
+    rec.ondataavailable=e=>{if(e.data.size)recChunks.push(e.data);};
+    rec.onstop=()=>{
+      if(recUrl)URL.revokeObjectURL(recUrl);
+      recUrl=URL.createObjectURL(new Blob(recChunks,{type:rec.mimeType||'audio/webm'}));
+      const a=$('#avMicPlay');a.src=recUrl;a.hidden=false;a.play().catch(()=>{});
+      $('#avMicRec').disabled=false;$('#avMicRec').textContent='⏺ Record 5s Playback';
+    };
+    rec.start();$('#avMicRec').disabled=true;$('#avMicRec').textContent='Recording 5s…';
+    setTimeout(()=>{if(rec&&rec.state==='recording')rec.stop();},5000);
+  });
+
+  let spkTimer=0;
+  const playTone=async(pan,freqStart,freqEnd,dur,label)=>{
+    if(!spkAc)spkAc=new (window.AudioContext||window.webkitAudioContext)();
+    if(spkAc.state==='suspended')await spkAc.resume();
+    const osc=spkAc.createOscillator(),gain=spkAc.createGain(),panner=spkAc.createStereoPanner();
+    panner.pan.value=pan;osc.type='sine';
+    const now=spkAc.currentTime;
+    osc.frequency.setValueAtTime(freqStart,now);
+    if(freqEnd!==freqStart)osc.frequency.exponentialRampToValueAtTime(freqEnd,now+dur);
+    gain.gain.setValueAtTime(0.001,now);gain.gain.linearRampToValueAtTime(0.22,now+0.04);
+    gain.gain.setValueAtTime(0.22,now+dur-0.08);gain.gain.linearRampToValueAtTime(0.001,now+dur);
+    osc.connect(gain);gain.connect(panner);panner.connect(spkAc.destination);
+    osc.start(now);osc.stop(now+dur);
+    clearTimeout(spkTimer);
+    $('#avSpkInfo').textContent=`Playing: ${label}`;
+    spkTimer=setTimeout(()=>{$('#avSpkInfo').textContent='Ready';},dur*1000+50);
+  };
+  $('#avLeft').addEventListener('click',()=>playTone(-1,440,440,0.8,'Left channel'));
+  $('#avRight').addEventListener('click',()=>playTone(1,554.37,554.37,0.8,'Right channel'));
+  $('#avBoth').addEventListener('click',()=>playTone(0,523.25,523.25,0.8,'Both L+R'));
+  $('#avSweep').addEventListener('click',()=>playTone(0,200,2000,1.4,'200Hz → 2kHz sweep'));
+
+  $('#avPixelStart').addEventListener('click',()=>{
+    const colors=[['#ff0000','Red'],['#00ff00','Green'],['#0000ff','Blue'],['#ffffff','White'],['#000000','Black'],['#808080','Gray']];
+    let idx=0;
+    const ov=document.createElement('div');
+    ov.id='avPixelOverlay';
+    ov.style.cssText='position:fixed;inset:0;z-index:9999;cursor:pointer;display:flex;align-items:flex-end;justify-content:center;padding:24px';
+    const hint=document.createElement('span');
+    hint.style.cssText='background:rgba(0,0,0,.6);color:#fff;padding:6px 14px;border-radius:999px;font:600 13px system-ui';
+    ov.appendChild(hint);
+    const paint=()=>{ov.style.background=colors[idx][0];hint.textContent=`${colors[idx][1]} (${idx+1}/${colors.length}) — Click / Space next · Esc exit`;};
+    const close=()=>{document.removeEventListener('keydown',onKey);if(document.fullscreenElement)document.exitFullscreen().catch(()=>{});ov.remove();};
+    const next=()=>{idx=(idx+1)%colors.length;paint();};
+    const onKey=e=>{if(e.key==='Escape')close();else if(e.key===' '||e.key==='ArrowRight'){e.preventDefault();next();}};
+    ov.addEventListener('click',next);
+    document.addEventListener('keydown',onKey);
+    document.body.appendChild(ov);paint();
+    ov.requestFullscreen?.().catch(()=>{});
+  });
+};
+
+/* ---------- v0.10.0: QR Code Scanner (Safe, Camera / Screenshot / Ctrl+V, jsQR fallback) ---------- */
+IMPL['qr-scanner']=()=>{
+  const JSQR_CDNS=['https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js','https://unpkg.com/jsqr@1.4.0/dist/jsQR.js'];
+  let camStream=null,scanTimer=0;
+  box.innerHTML=`
+  <div style="margin-bottom:10px"><span class="badge badge-safe">🔒 100% Local · Never auto-opens URLs · Classifies Wi-Fi, vCard, OTP &amp; Links</span></div>
+  <div class="drop" id="qsDrop">Drop a QR image, click to choose, or press <kbd>Ctrl V</kbd> to paste a screenshot<br><small>Decodes locally using native BarcodeDetector or jsQR (Apache-2.0)</small></div>
+  <input type="file" id="qsFile" accept="image/*" hidden>
+  <div class="btns" style="margin:10px 0">
+    <button type="button" class="btn btn-sm" id="qsSample">Generate &amp; scan sample Wi-Fi QR</button>
+    <button type="button" class="btn btn-sm" id="qsCamStart">📷 Scan with Camera</button>
+    <button type="button" class="btn btn-sm" id="qsCamStop" hidden>Stop Camera</button>
+  </div>
+  <video id="qsVid" autoplay playsinline muted hidden style="width:100%;max-height:300px;border-radius:12px;background:#000;margin-bottom:10px"></video>
+  <p id="qsStatus" style="color:var(--muted);font-size:13.5px;margin:4px 0"></p>
+  <p class="err" id="qsErr"></p>
+  <div id="qsOut"></div>`;
+
+  const classifyQr=raw=>{
+    const s=String(raw||'').trim();
+    if(/^https?:\/\//i.test(s)){
+      let host='',warn='';
+      try{
+        const u=new URL(s);host=u.hostname;
+        if(u.protocol==='http:')warn='Unencrypted HTTP link.';
+        if(/xn--/i.test(host))warn='Punycode/IDN domain detected — inspect carefully for lookalike spoofing.';
+        if(/^(bit\.ly|tinyurl\.com|t\.co|rb\.gy|short\.io)$/i.test(host))warn='URL shortener — destination hidden until opened.';
+      }catch{}
+      return {kind:'URL',badge:'badge-sandbox',fields:[['Domain',host||'—'],['Full URL',s]],warn,openUrl:s};
+    }
+    if(/^WIFI:/i.test(s)){
+      const pick=k=>{const m=s.match(new RegExp(k+':([^;\\\\]*(?:\\\\.[^;\\\\]*)*);','i'));return m?m[1].replace(/\\([\\;,:"])/g,'$1'):'';};
+      const ssid=pick('S'),pass=pick('P'),sec=pick('T')||'WPA';
+      return {kind:'Wi-Fi Network',badge:'badge-safe',fields:[['Network (SSID)',ssid||'—'],['Security',sec],['Password',pass||'(none)']],copyExtra:pass};
+    }
+    if(/^BEGIN:VCARD/i.test(s)){
+      const grab=k=>{const m=s.match(new RegExp('^'+k+'[^:]*:(.+)$','im'));return m?m[1].trim():'';};
+      return {kind:'vCard Contact',badge:'badge-safe',fields:[['Name',grab('FN')||grab('N')||'—'],['Phone',grab('TEL')||'—'],['Email',grab('EMAIL')||'—'],['Org',grab('ORG')||'—']]};
+    }
+    if(/^otpauth:\/\//i.test(s)){
+      let issuer='',acct='';
+      try{const u=new URL(s);issuer=u.searchParams.get('issuer')||'';acct=decodeURIComponent(u.pathname.replace(/^\/+/,''));}catch{}
+      return {kind:'2FA / OTP Seed',badge:'badge-warn',fields:[['Account',acct||'—'],['Issuer',issuer||'—']],warn:'Contains a secret 2FA seed — do not share this QR code!'};
+    }
+    if(/^mailto:/i.test(s))return {kind:'Email',badge:'badge-safe',fields:[['Address',s.replace(/^mailto:/i,'')]]};
+    if(/^tel:/i.test(s))return {kind:'Phone',badge:'badge-safe',fields:[['Number',s.replace(/^tel:/i,'')]]};
+    return {kind:'Plain Text',badge:'',fields:[['Content',s]]};
+  };
+  const renderResult=raw=>{
+    const info=classifyQr(raw);
+    $('#qsOut').innerHTML=`
+      <div class="tool-box" style="padding:14px;margin-top:10px">
+        <div class="demo-head" style="margin-bottom:8px"><strong>Decoded QR Payload</strong><span class="badge ${info.badge}">${esc(info.kind)}</span></div>
+        ${info.warn?`<div class="trust-banner" style="margin:6px 0 10px"><strong>⚠ Safety Check</strong><p style="margin:2px 0 0">${esc(info.warn)}</p></div>`:''}
+        <table class="kv">${info.fields.map(([k,v])=>`<tr><td>${esc(k)}</td><td style="word-break:break-all">${esc(v)}</td></tr>`).join('')}</table>
+        <details style="margin-top:8px"><summary style="cursor:pointer;color:var(--muted);font-size:12.5px">Raw Payload</summary><div class="out" style="margin-top:4px;font-size:12.5px">${esc(raw)}</div></details>
+        <div class="btns" style="margin-top:10px">
+          <button type="button" class="btn primary btn-sm" id="qsCopyRaw">Copy Payload</button>
+          ${info.copyExtra?`<button type="button" class="btn btn-sm" id="qsCopyPw">Copy Wi-Fi Password</button>`:''}
+          ${info.openUrl?`<a class="btn btn-sm" href="${esc(info.openUrl)}" target="_blank" rel="noopener noreferrer">Open URL Manually ↗</a>`:''}
+        </div>
+      </div>`;
+    $('#qsCopyRaw').addEventListener('click',()=>copyText(raw));
+    $('#qsCopyPw')?.addEventListener('click',()=>copyText(info.copyExtra));
+  };
+  const decodeCanvas=async cv=>{
+    if('BarcodeDetector' in window){
+      try{
+        const det=new window.BarcodeDetector({formats:['qr_code']});
+        const hits=await det.detect(cv);
+        if(hits&&hits.length&&hits[0].rawValue)return hits[0].rawValue;
+      }catch{}
+    }
+    const jsQR=await loadExternalScript(JSQR_CDNS,()=>window.jsQR);
+    const id=cv.getContext('2d').getImageData(0,0,cv.width,cv.height);
+    const res=jsQR(id.data,id.width,id.height,{inversionAttempts:'attemptBoth'});
+    return res?res.data:null;
+  };
+  const scanImageBlob=async blob=>{
+    if(!blob)return;
+    $('#qsErr').textContent='';$('#qsStatus').textContent='Decoding QR code locally…';
+    try{
+      const bmp=await createImageBitmap(blob);
+      const cv=document.createElement('canvas');cv.width=bmp.width;cv.height=bmp.height;
+      cv.getContext('2d').drawImage(bmp,0,0);bmp.close();
+      const val=await decodeCanvas(cv);
+      if(!val)throw new Error('No QR code found in this image. Try cropping closer or increasing contrast.');
+      $('#qsStatus').textContent='✓ QR code decoded locally (never auto-opened).';
+      renderResult(val);
+    }catch(e){$('#qsErr').textContent=e.message;$('#qsStatus').textContent='';}
+  };
+  const stopCam=()=>{
+    if(scanTimer){clearInterval(scanTimer);scanTimer=0;}
+    if(camStream){camStream.getTracks().forEach(t=>t.stop());camStream=null;}
+    $('#qsVid').hidden=true;$('#qsCamStop').hidden=true;$('#qsCamStart').hidden=false;
+  };
+  window.addEventListener('beforeunload',stopCam);
+  $('#qsCamStart').addEventListener('click',async()=>{
+    $('#qsErr').textContent='';
+    try{
+      camStream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'},audio:false});
+      const v=$('#qsVid');v.srcObject=camStream;v.hidden=false;$('#qsCamStart').hidden=true;$('#qsCamStop').hidden=false;
+      $('#qsStatus').textContent='Scanning camera feed locally…';
+      scanTimer=setInterval(async()=>{
+        if(!v.videoWidth)return;
+        const c=document.createElement('canvas');c.width=v.videoWidth;c.height=v.videoHeight;
+        c.getContext('2d').drawImage(v,0,0);
+        const val=await decodeCanvas(c).catch(()=>null);
+        if(val){stopCam();$('#qsStatus').textContent='✓ QR code scanned from camera!';renderResult(val);}
+      },300);
+    }catch(e){$('#qsErr').textContent='Camera unavailable: '+e.message;}
+  });
+  $('#qsCamStop').addEventListener('click',stopCam);
+  const d=$('#qsDrop'),f=$('#qsFile');
+  d.addEventListener('click',()=>f.click());
+  d.addEventListener('dragover',e=>{e.preventDefault();d.classList.add('over');});
+  d.addEventListener('dragleave',()=>d.classList.remove('over'));
+  d.addEventListener('drop',e=>{e.preventDefault();d.classList.remove('over');scanImageBlob(e.dataTransfer.files[0]);});
+  f.addEventListener('change',()=>scanImageBlob(f.files[0]));
+  document.addEventListener('paste',e=>{
+    if(document.body.dataset.tool!=='qr-scanner')return;
+    const it=[...(e.clipboardData?.items||[])].find(x=>x.type.startsWith('image/'));
+    if(it)scanImageBlob(it.getAsFile());
+  });
+  $('#qsSample').addEventListener('click',()=>{
+    const cv=window.wand.qr.toCanvas('WIFI:T:WPA;S:WandTools-Guest;P:LocalFirst2026;;',320);
+    cv.toBlob(b=>scanImageBlob(b),'image/png');
+  });
+};
+
+/* ---------- v0.10.0: HTML to Markdown (Safe Rich-Paste for LLMs, zero script execution) ---------- */
+IMPL['html-to-markdown']=()=>{
+  const SAMPLE=`<nav><a href="/">Skip Nav</a></nav>
+<article>
+  <h1>Quarterly Engineering Update</h1>
+  <p>Pasting from <strong>Word</strong>, <em>Google Docs</em>, or web articles converts cleanly to <a href="https://wandtools.com">GFM Markdown</a> — scripts are <strong>never executed</strong>.</p>
+  <script>alert('XSS blocked')</script>
+  <table><thead><tr><th>Metric</th><th>Value</th></tr></thead><tbody><tr><td>Latency</td><td>0 ms (local)</td></tr><tr><td>Uploads</td><td>0 bytes</td></tr></tbody></table>
+  <pre><code class="language-ts">export const localOnly = true;</code></pre>
+</article>
+<footer>Unsubscribe</footer>`;
+  let view='raw';
+  box.innerHTML=`
+  <div style="margin-bottom:10px"><span class="badge badge-safe">🔒 Sandboxed Paste · Never executes &lt;script&gt; or onerror handlers · Zero uploads</span></div>
+  <div class="btns" style="margin:0 0 8px">
+    <button type="button" class="btn btn-sm" id="hmSample">Load sample HTML</button>
+    <button type="button" class="btn btn-sm" id="hmClear">Clear</button>
+    <label style="display:flex;gap:6px;align-items:center;font-size:13.5px;cursor:pointer"><input type="checkbox" id="hmClean" checked> Strip nav / footer / scripts</label>
+    <label style="display:flex;gap:6px;align-items:center;font-size:13.5px;cursor:pointer"><input type="checkbox" id="hmNoLinks"> Compact (strip links &amp; images)</label>
+  </div>
+  <div class="row" style="align-items:start">
+    <div>
+      <label class="lbl">Paste Rich Text (from Word/Docs/Web) or Raw HTML</label>
+      <textarea id="hmIn" style="min-height:220px" spellcheck="false" placeholder="Press Ctrl+V to paste formatted text from Word, Google Docs, or any webpage — or paste raw HTML…">${esc(SAMPLE)}</textarea>
+    </div>
+    <div>
+      <div class="demo-head" style="margin-bottom:4px">
+        <label class="lbl" style="margin:0">Clean GFM Markdown</label>
+        <div class="btns" style="margin:0">
+          <button type="button" class="btn btn-sm primary" data-hmv="raw">Markdown</button>
+          <button type="button" class="btn btn-sm" data-hmv="prev">Preview</button>
+        </div>
+      </div>
+      <textarea id="hmOut" style="min-height:220px" readonly spellcheck="false"></textarea>
+      <div id="hmPrev" class="md-preview" style="min-height:220px" hidden></div>
+    </div>
+  </div>
+  <div class="demo-head" style="margin-top:10px">
+    <div id="hmStats" style="display:flex;gap:6px;flex-wrap:wrap"></div>
+    <div class="btns" style="margin:0">
+      <button type="button" class="btn primary btn-sm" id="hmCopy">Copy Markdown</button>
+      <button type="button" class="btn btn-sm" id="hmDl">⬇ Download .md</button>
+      <button type="button" class="btn btn-sm" id="hmTok">Token Counter →</button>
+    </div>
+  </div>
+  <p style="color:var(--muted);font-size:13px;margin-top:8px">Need to convert <code>.docx</code> or <code>.pdf</code> files too? <a href="/tools/doc-to-markdown/">Document to Markdown for LLMs →</a></p>`;
+
+  const run=()=>{
+    const html=$('#hmIn').value;
+    const md=window.wand.text.htmlToMarkdown(html,{
+      stripBoilerplate:$('#hmClean').checked,
+      stripLinks:$('#hmNoLinks').checked,
+      stripImages:$('#hmNoLinks').checked
+    });
+    $('#hmOut').value=md;
+    $('#hmPrev').innerHTML=simpleMdPreview(md);
+    const inEst=window.wand.text.estimateTokens(html).o200k;
+    const outEst=window.wand.text.estimateTokens(md).o200k;
+    const saved=inEst>outEst?Math.round((1-outEst/inEst)*100):0;
+    $('#hmStats').innerHTML=md
+      ?`<span class="badge badge-safe">~${outEst.toLocaleString()} tokens (o200k)</span>`+(saved>0?`<span class="badge badge-sandbox">Saved ${saved}% tokens vs raw HTML (~${inEst.toLocaleString()} → ~${outEst.toLocaleString()})</span>`:'')
+      :'';
+  };
+  $('#hmIn').addEventListener('paste',e=>{
+    const html=e.clipboardData?.getData('text/html');
+    if(html){e.preventDefault();$('#hmIn').value=html;run();}
+  });
+  ['hmIn','hmClean','hmNoLinks'].forEach(id=>$('#'+id).addEventListener('input',run));
+  $$('[data-hmv]').forEach(b=>b.addEventListener('click',()=>{
+    view=b.dataset.hmv;$$('[data-hmv]').forEach(x=>x.classList.toggle('primary',x===b));
+    $('#hmOut').hidden=view!=='raw';$('#hmPrev').hidden=view!=='prev';
+  }));
+  $('#hmSample').addEventListener('click',()=>{$('#hmIn').value=SAMPLE;run();});
+  $('#hmClear').addEventListener('click',()=>{$('#hmIn').value='';run();});
+  $('#hmCopy').addEventListener('click',()=>copyText($('#hmOut').value));
+  $('#hmDl').addEventListener('click',()=>download('converted.md',$('#hmOut').value,'text/markdown'));
+  $('#hmTok').addEventListener('click',()=>{
+    try{sessionStorage.setItem('wand_tok_in',$('#hmOut').value);}catch{}
+    location.href='/tools/llm-token-counter/';
+  });
+  run();
+};
+
 /* ---------- pipeline builder ---------- */
 IMPL['pipeline-builder']=()=>{
   const TEXT_BLOCKS={...window.wand.blocks.text,
