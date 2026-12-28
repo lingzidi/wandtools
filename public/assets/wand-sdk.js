@@ -1712,6 +1712,80 @@ function bankTransactionsToCsv(transactions, opts = {}) {
   return (cfg.bom ? '\uFEFF' : '') + lines.join('\r\n');
 }
 
+function parseInvoiceText(rawText, fileName = '') {
+  const text = String(rawText || '').replace(/\r\n?/g, '\n');
+  const lines = text.split('\n').map(l => l.trim()).filter(Boolean);
+
+  // Vendor: first non-generic line near the top
+  const skipTop = /^(?:tax\s+invoice|invoice|receipt|bill\s+to|ship\s+to|page\s+\d+|date\b|發票|帳單)/i;
+  let vendor = lines.find(l => l.length >= 2 && l.length <= 80 && !skipTop.test(l) && !/^\d+[\s/.-]\d+/.test(l)) || '';
+  const fromM = text.match(/(?:^|\n)\s*(?:From|Vendor|Issuer|Supplier|Billed\s+By|賣方|開票公司)\s*[:：]\s*([^\n]{2,70})/i);
+  if (fromM) vendor = fromM[1].trim();
+
+  // Invoice number
+  const invM = text.match(/(?:Invoice\s*(?:No\.?|Number|#)|Inv\.?\s*#|發票編號|單據編號)\s*[:：#]?\s*([A-Z0-9][A-Z0-9/_-]{2,28})/i)
+    || text.match(/\b(INV[-_/]?[A-Z0-9-]{3,20})\b/i);
+  const invoiceNumber = invM ? invM[1].trim() : '';
+
+  // Dates
+  const dateToken = '(\\d{4}[\\/.-]\\d{1,2}[\\/.-]\\d{1,2}|\\d{1,2}[\\/.-]\\d{1,2}[\\/.-]\\d{2,4}|\\d{1,2}\\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\\s+\\d{2,4}|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\\s+\\d{1,2},?\\s+\\d{2,4})';
+  const invDateM = text.match(new RegExp(`(?:Invoice\\s*Date|Issue\\s*Date|Date\\s*of\\s*Issue|日期|發票日期)\\s*[:：]?\\s*${dateToken}`, 'i'))
+    || text.match(new RegExp(`(?:^|\\n)\\s*Date\\s*[:：]\\s*${dateToken}`, 'i'))
+    || text.match(new RegExp(dateToken, 'i'));
+  const dueDateM = text.match(new RegExp(`(?:Due\\s*Date|Payment\\s*Due|到期日)\\s*[:：]?\\s*${dateToken}`, 'i'));
+  const invoiceDate = invDateM ? normalizeBankDate(invDateM[1], new Date().getFullYear()) : '';
+  const dueDate = dueDateM ? normalizeBankDate(dueDateM[1], new Date().getFullYear()) : '';
+
+  // Currency detection
+  let currency = 'USD';
+  if (/\bHKD\b|HK\$/i.test(text)) currency = 'HKD';
+  else if (/\bEUR\b|€/.test(text)) currency = 'EUR';
+  else if (/\bGBP\b|£/.test(text)) currency = 'GBP';
+  else if (/\b(?:CNY|RMB)\b/.test(text)) currency = 'CNY';
+  else if (/\bJPY\b|¥/.test(text)) currency = 'JPY';
+  else if (/\bSGD\b|S\$/i.test(text)) currency = 'SGD';
+  else if (/\bUSD\b|US\$|\$/.test(text)) currency = 'USD';
+
+  const grabAmt = re => {
+    const m = text.match(re);
+    if (!m) return null;
+    const raw = m[1].replace(/,/g, '');
+    const n = Number(raw);
+    return Number.isFinite(n) ? round2(n) : null;
+  };
+  const numPat = '(?:(?:HK|US|S|CA|AU)?\\$|€|£|¥|HKD|USD|EUR|GBP|CNY|RMB)?\\s*([\\d,]+\\.\\d{2})';
+  const subtotal = grabAmt(new RegExp(`(?:Sub[- ]?total|Net\\s*Amount|小計)[^\\n\\d]{0,24}${numPat}`, 'i'));
+  const tax = grabAmt(new RegExp(`(?:Tax|VAT|GST|Sales\\s*Tax|稅額|增值稅)(?:\\s*\\([^)]*\\))?[^\\n\\d]{0,24}${numPat}`, 'i'));
+  const total = grabAmt(new RegExp(`(?:Grand\\s*Total|Total\\s*Due|Amount\\s*Due|Balance\\s*Due|Total\\s*Amount|總計|應付總額)[^\\n\\d]{0,24}${numPat}`, 'i'))
+    ?? grabAmt(new RegExp(`(?:^|\\n)\\s*Total[^\\n\\d]{0,20}${numPat}`, 'i'));
+
+  let mathOk = null;
+  if (subtotal !== null && total !== null) {
+    const expected = round2(subtotal + (tax || 0));
+    mathOk = Math.abs(expected - total) <= 0.02;
+  }
+  return { file: fileName, vendor, invoiceNumber, invoiceDate, dueDate, currency, subtotal, tax, total, mathOk };
+}
+
+function invoicesToCsv(invoices, opts = {}) {
+  const cfg = { bom: true, safeExcel: true, ...opts };
+  const cell = v => {
+    let s = v === null || v === undefined ? '' : String(v);
+    if (cfg.safeExcel && typeof v === 'string' && /^[=+\-@\t\r]/.test(s)) s = "'" + s;
+    return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const num = n => (n === null || n === undefined) ? '' : Number(n).toFixed(2);
+  const lines = ['File,Vendor,InvoiceNumber,InvoiceDate,DueDate,Currency,Subtotal,Tax,Total,MathCheck'];
+  for (const inv of invoices || []) {
+    lines.push([
+      cell(inv.file), cell(inv.vendor), cell(inv.invoiceNumber), cell(inv.invoiceDate),
+      cell(inv.dueDate), cell(inv.currency), num(inv.subtotal), num(inv.tax), num(inv.total),
+      inv.mathOk === true ? 'OK' : inv.mathOk === false ? 'MISMATCH' : ''
+    ].join(','));
+  }
+  return (cfg.bom ? '\uFEFF' : '') + lines.join('\r\n');
+}
+
 /* ---------- 0o. Pure-JS URL Cleaner & Tracking Stripper ---------- */
 const TRACKING_PARAM_RE = /^(?:utm_[a-z0-9_]+|fbclid|gclid|gbraid|wbraid|dclid|msclkid|yclid|twclid|ttclid|igshid|igsh|si|spm|scm|mc_cid|mc_eid|_hsenc|_hsmi|hsCtaTracking|vero_id|vero_conv|mkt_tok|oly_anon_id|oly_enc_id|rb_clickid|wickedid|s_kwcid|ef_id|ref|ref_src|ref_url|feature|pp|ab_channel|trk|trkCampaign|sc_campaign|sc_channel|sc_content|sc_medium|sc_outcome|sc_geo|sc_country|zanpid|irclickid|cjevent|pd_rd_[a-z]+|pf_rd_[a-z]+|qid|sr|dib|dib_tag|keywords|tag|ascsubtag|linkCode|camp|creative|creativeASIN)$/i;
 function cleanSingleUrl(raw) {
@@ -2443,7 +2517,7 @@ const wand = {
   x509: { parsePem: parseX509Pem },
   text: { inspectInvisible: inspectInvisibleChars, stripInvisible: stripInvisibleChars, redactPii, htmlToMarkdown, estimateTokens, cleanUrls, parseEmailHeaders, auditEnv: auditAndConvertEnv, convertSubtitles },
   barcode: { encode: encodeBarcode, toSvg: barcodeToSvg },
-  bank: { parseRows: parseBankStatementRows, toCsv: bankTransactionsToCsv },
+  bank: { parseRows: parseBankStatementRows, toCsv: bankTransactionsToCsv, parseInvoice: parseInvoiceText, invoicesToCsv },
   export: { toStandaloneHtml },
   util: { b64enc, b64dec, toBase64Url, fromBase64Url },
   sandbox: {

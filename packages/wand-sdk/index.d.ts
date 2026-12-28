@@ -140,6 +140,8 @@ export interface WandSDK {
       summary: { count: number; totalDebit: number; totalCredit: number; net: number; mismatchCount: number };
     };
     toCsv(transactions: Array<{ date: string; description: string; debit: number; credit: number; balance: number | null }>, opts?: { format?: 'standard' | 'quickbooks'; bom?: boolean; safeExcel?: boolean }): string;
+    parseInvoice(rawText: string, fileName?: string): { file: string; vendor: string; invoiceNumber: string; invoiceDate: string; dueDate: string; currency: string; subtotal: number | null; tax: number | null; total: number | null; mathOk: boolean | null };
+    invoicesToCsv(invoices: Array<Record<string, unknown>>, opts?: { bom?: boolean; safeExcel?: boolean }): string;
   };
   export: {
     toStandaloneHtml(manifest: WandManifest, sdkSource: string): string;

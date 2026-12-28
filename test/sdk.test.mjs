@@ -259,6 +259,18 @@ assert.ok(csvStd.includes("'=SUM(A1)"), 'CSV Excel formula escaping failed');
 const csvQb = wand.bank.toCsv([{ date: '2026-11-02', description: 'Coffee', debit: 45.5, credit: 0, balance: 100 }], { format: 'quickbooks', bom: false });
 assert.ok(csvQb.includes('2026-11-02,Coffee,-45.50'), 'QuickBooks signed CSV failed');
 
+// 8f. Invoice extractor parser & CSV tests
+const invParsed = wand.bank.parseInvoice('TAX INVOICE\nFrom: Acme SaaS Inc\nInvoice No: INV-2026-204\nInvoice Date: 2026-12-08\nDue Date: 2027-01-07\nSubtotal: USD 1,500.00\nTax (8%): USD 120.00\nTotal Due: USD 1,620.00', 'inv-204.pdf');
+assert.equal(invParsed.vendor, 'Acme SaaS Inc');
+assert.equal(invParsed.invoiceNumber, 'INV-2026-204');
+assert.equal(invParsed.currency, 'USD');
+assert.equal(invParsed.subtotal, 1500);
+assert.equal(invParsed.tax, 120);
+assert.equal(invParsed.total, 1620);
+assert.equal(invParsed.mathOk, true);
+const invCsv = wand.bank.invoicesToCsv([invParsed], { bom: true });
+assert.ok(invCsv.startsWith('\uFEFFFile,Vendor,InvoiceNumber,') && invCsv.includes('INV-2026-204') && invCsv.includes('1620.00,OK'));
+
 // 8b. htmlToMarkdown & estimateTokens unit + pipeline tests
 const mdOut = wand.text.htmlToMarkdown('<nav>Skip me</nav><main><h1>Hello &amp; Welcome</h1><p><strong>Bold</strong> and <em>italic</em> <a href="https://example.com">link</a></p><ul><li>One</li><li>Two</li></ul><table><tr><th>A</th><th>B</th></tr><tr><td>1</td><td>2</td></tr></table><pre><code class="language-ts">const ok = true;</code></pre><script>alert(1)</script></main><footer>Bye</footer>');
 assert.ok(mdOut.includes('# Hello & Welcome'), 'htmlToMarkdown heading/entity failed: ' + mdOut);
@@ -307,7 +319,7 @@ for (const alt of ['tinypng', 'cyberchef', 'it-tools']) {
   assert.ok(fs.existsSync(path.join(root, 'dist/alternatives', alt, 'index.html')), `Missing /alternatives/${alt}/`);
   assert.ok(sitemap.includes(`/alternatives/${alt}/`), `Missing /alternatives/${alt}/ in sitemap.xml`);
 }
-for (const slug of ['pdf-merge-split', 'heic-converter', 'pii-redactor', 'image-resizer-cropper', 'image-ocr', 'doc-to-markdown', 'llm-token-counter', 'pdf-to-images', 'zip-tool', 'video-to-mp3', 'pdf-sign-watermark', 'images-to-pdf', 'barcode-labels', 'hk-id-watermark', 'bank-statement-csv', 'pdf-compressor', 'image-redactor', 'passport-photo', 'mp3-cutter', 'video-to-gif', 'pdf-compare', 'pdf-protect-unlock', 'pdf-page-organizer', 'sqlite-viewer', 'metadata-remover', 'ai-chat-viewer', 'email-header-analyzer', 'env-auditor', 'url-cleaner', 'audio-converter', 'video-compressor', 'video-frame-extractor', 'subtitle-converter', 'image-stitcher-grid', 'batch-image-watermark', 'pdf-redactor', 'csv-excel-merger', 'av-hardware-test', 'qr-scanner', 'html-to-markdown']) {
+for (const slug of ['pdf-merge-split', 'heic-converter', 'pii-redactor', 'image-resizer-cropper', 'image-ocr', 'doc-to-markdown', 'llm-token-counter', 'pdf-to-images', 'zip-tool', 'video-to-mp3', 'pdf-sign-watermark', 'images-to-pdf', 'barcode-labels', 'hk-id-watermark', 'bank-statement-csv', 'pdf-compressor', 'image-redactor', 'passport-photo', 'mp3-cutter', 'video-to-gif', 'pdf-compare', 'pdf-protect-unlock', 'pdf-page-organizer', 'sqlite-viewer', 'metadata-remover', 'ai-chat-viewer', 'email-header-analyzer', 'env-auditor', 'url-cleaner', 'audio-converter', 'video-compressor', 'video-frame-extractor', 'subtitle-converter', 'image-stitcher-grid', 'batch-image-watermark', 'pdf-redactor', 'csv-excel-merger', 'av-hardware-test', 'qr-scanner', 'html-to-markdown', 'vertical-video-maker', 'png-to-svg', 'pdf-annotator', 'invoice-extractor']) {
   assert.ok(fs.existsSync(path.join(root, 'dist/tools', slug, 'index.html')), `Missing /tools/${slug}/`);
   assert.ok(sitemap.includes(`/tools/${slug}/`), `Missing /tools/${slug}/ in sitemap.xml`);
 }

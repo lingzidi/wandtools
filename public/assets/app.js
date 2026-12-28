@@ -3180,21 +3180,107 @@ IMPL['pdf-to-images']=()=>{
   });
 };
 
-/* ---------- v0.6.0: ZIP Extractor & Creator (pure browser CompressionStream) ---------- */
+/* ---------- v0.11.0: Archive Extractor (ZIP / RAR / 7Z / TAR / TAR.GZ + Password + Bomb Guard) & ZIP Creator ---------- */
 IMPL['zip-tool']=()=>{
-  let mode='extract',extEntries=[],queued=[],previewUrl=null;
+  const ZIPJS_CDNS=['https://cdn.jsdelivr.net/npm/@zip.js/zip.js@2.7.53/dist/zip.min.js','https://unpkg.com/@zip.js/zip.js@2.7.53/dist/zip.min.js'];
+  const LIBARC_BASE='https://cdn.jsdelivr.net/npm/libarchive.js@2.0.2/dist';
+  let mode='extract',extEntries=[],queued=[],previewUrl=null,lastBuf=null,lastName='',libArcMod=null;
+  const BOMB_TOTAL=512*1024*1024,BOMB_FILE=256*1024*1024;
+
+  const gunzipBytes=async u8=>{
+    const ds=new DecompressionStream('gzip');
+    const w=ds.writable.getWriter();w.write(u8);w.close();
+    const r=ds.readable.getReader();const chunks=[];let total=0;
+    for(;;){
+      const {done,value}=await r.read();if(done)break;
+      total+=value.length;if(total>BOMB_TOTAL)throw new Error('Zip/Gzip-bomb guard: decompressed size exceeds 512 MB safety limit.');
+      chunks.push(value);
+    }
+    const out=new Uint8Array(total);let pos=0;for(const c of chunks){out.set(c,pos);pos+=c.length;}
+    return out;
+  };
+  const parseTarBytes=u8=>{
+    const dec=new TextDecoder('utf-8',{fatal:false});
+    const entries=[];let off=0,totalUncomp=0;
+    const str=(s,l)=>dec.decode(u8.subarray(s,s+l)).replace(/\0.*$/,'').trim();
+    while(off+512<=u8.length){
+      const name=str(off,100);
+      if(!name){off+=512;if(off+512<=u8.length&&!str(off,100))break;continue;}
+      const prefix=str(off+345,155);
+      const fullName=prefix?prefix+'/'+name:name;
+      const sizeOct=str(off+124,12);
+      const size=parseInt(sizeOct,8)||0;
+      const typeFlag=String.fromCharCode(u8[off+156]||48);
+      const dataStart=off+512;
+      const isDir=typeFlag==='5'||fullName.endsWith('/');
+      const unsafePath=/^(\/|\\|[a-zA-Z]:)/.test(fullName)||fullName.split(/[\\/]/).includes('..');
+      const safeName=fullName.replace(/\\/g,'/').split('/').filter(s=>s&&s!=='..'&&s!=='.').join('/')||'entry';
+      if(size>BOMB_FILE)throw new Error(`Archive bomb guard: "${fullName}" exceeds 256 MB single-file limit.`);
+      totalUncomp+=size;
+      if(totalUncomp>BOMB_TOTAL)throw new Error('Archive bomb guard: total uncompressed size exceeds 512 MB limit.');
+      const slice=u8.subarray(dataStart,Math.min(u8.length,dataStart+size));
+      entries.push({name:fullName,safeName,unsafePath,isDir,methodLabel:'TAR',compSize:size,uncompSize:size,encrypted:false,bytes:async()=>new Uint8Array(slice)});
+      off=dataStart+Math.ceil(size/512)*512;
+    }
+    return {entries,totalComp:u8.length,totalUncomp};
+  };
+  const makeSampleTarGz=async()=>{
+    const enc=new TextEncoder();
+    const files=[
+      {name:'logs/app-config.json',bytes:enc.encode(JSON.stringify({service:'wandtools',format:'tar.gz',local:true},null,2))},
+      {name:'README.txt',bytes:enc.encode('Sample TAR.GZ archive generated & extracted 100% locally in your browser.\n')}
+    ];
+    const blocks=[];
+    for(const f of files){
+      const hdr=new Uint8Array(512);
+      const put=(o,s)=>{for(let i=0;i<s.length;i++)hdr[o+i]=s.charCodeAt(i);};
+      put(0,f.name);put(100,'0000644\0');put(108,'0000000\0');put(116,'0000000\0');
+      put(124,f.bytes.length.toString(8).padStart(11,'0')+'\0');
+      put(136,Math.floor(Date.now()/1000).toString(8).padStart(11,'0')+'\0');
+      put(148,'        ');hdr[156]=48;put(257,'ustar\0');put(263,'00');
+      let sum=0;for(let i=0;i<512;i++)sum+=hdr[i];
+      put(148,sum.toString(8).padStart(6,'0')+'\0 ');
+      blocks.push(hdr);
+      const padLen=Math.ceil(f.bytes.length/512)*512;
+      const body=new Uint8Array(padLen);body.set(f.bytes);blocks.push(body);
+    }
+    blocks.push(new Uint8Array(1024));
+    const total=blocks.reduce((a,b)=>a+b.length,0);
+    const tar=new Uint8Array(total);let pos=0;for(const b of blocks){tar.set(b,pos);pos+=b.length;}
+    const cs=new CompressionStream('gzip');const w=cs.writable.getWriter();w.write(tar);w.close();
+    const rd=cs.readable.getReader();const gzParts=[];let gzLen=0;
+    for(;;){const {done,value}=await rd.read();if(done)break;gzParts.push(value);gzLen+=value.length;}
+    const gz=new Uint8Array(gzLen);let p=0;for(const c of gzParts){gz.set(c,p);p+=c.length;}
+    return gz;
+  };
+  const ensureLibArchive=async()=>{
+    if(libArcMod)return libArcMod;
+    const mod=await import(`${LIBARC_BASE}/libarchive.js`);
+    const wTxt=(await fetch(`${LIBARC_BASE}/worker-bundle.js`).then(r=>{if(!r.ok)throw new Error('HTTP '+r.status);return r.text();}))
+      .replace(/["']libarchive\.wasm["']/g,JSON.stringify(`${LIBARC_BASE}/libarchive.wasm`));
+    const wUrl=URL.createObjectURL(new Blob([wTxt],{type:'text/javascript'}));
+    mod.Archive.init({workerUrl:wUrl});
+    libArcMod=mod.Archive;
+    return libArcMod;
+  };
+
   box.innerHTML=`
+  <div style="margin-bottom:10px"><span class="badge badge-safe">🔒 ZIP · RAR · 7Z · TAR · TAR.GZ · Password Support · Zip-Bomb Guard (512 MB cap)</span></div>
   <div class="tab-row">
-    <button type="button" class="btn primary btn-sm" data-ztab="extract">📂 Extract / Inspect ZIP</button>
+    <button type="button" class="btn primary btn-sm" data-ztab="extract">📂 Extract Archive (ZIP / RAR / 7Z / TAR)</button>
     <button type="button" class="btn btn-sm" data-ztab="create">📦 Create ZIP</button>
   </div>
   <div id="ztExtPane">
-    <div class="drop" id="ztExtDrop">Drop a <strong>.zip</strong>, <strong>.docx</strong>, <strong>.epub</strong>, or <strong>.xlsx</strong> file here<br><small>Inspect, preview text/images &amp; extract locally — zero uploads</small></div>
-    <input type="file" id="ztExtFile" accept=".zip,.docx,.epub,.xlsx,.jar,.whl,application/zip" hidden>
-    <div class="btns" style="margin:10px 0">
-      <button type="button" class="btn btn-sm" id="ztSampleZip">Load sample ZIP</button>
-      <input type="search" id="ztFilter" placeholder="Filter files…" style="max-width:220px;padding:7px 11px;font-size:14px">
-      <button type="button" class="btn btn-sm primary" id="ztRepack" disabled>📦 Re-pack filtered as ZIP</button>
+    <div class="drop" id="ztExtDrop">Drop a <strong>.zip</strong>, <strong>.rar</strong>, <strong>.7z</strong>, <strong>.tar</strong>, <strong>.tar.gz</strong>, <strong>.docx</strong>, or <strong>.epub</strong> file here<br><small>Inspect, preview text/images &amp; extract locally — password &amp; zip-bomb protected</small></div>
+    <input type="file" id="ztExtFile" accept=".zip,.rar,.7z,.tar,.gz,.tgz,.bz2,.xz,.docx,.epub,.xlsx,.jar,.whl,application/zip" hidden>
+    <div class="row" style="margin:10px 0;align-items:end">
+      <div class="narrow"><label class="lbl">Archive Password (if encrypted)</label><input type="password" id="ztPwd" placeholder="Optional" autocomplete="off"></div>
+      <div class="btns" style="margin:0">
+        <button type="button" class="btn btn-sm" id="ztSampleZip">Sample ZIP</button>
+        <button type="button" class="btn btn-sm" id="ztSampleTar">Sample TAR.GZ</button>
+        <input type="search" id="ztFilter" placeholder="Filter files…" style="max-width:190px;padding:7px 11px;font-size:14px">
+        <button type="button" class="btn btn-sm primary" id="ztRepack" disabled>📦 Re-pack as ZIP</button>
+      </div>
     </div>
     <p id="ztExtStats" style="color:var(--muted);font-size:13.5px;margin:6px 0"></p>
     <div class="zip-list" id="ztExtList"></div>
@@ -3232,7 +3318,7 @@ IMPL['zip-tool']=()=>{
           <strong style="word-break:break-all;font-size:13.5px">${esc(e.name)}</strong>
           ${e.unsafePath?' <span class="badge badge-warn">Unsafe path sanitized</span>':''}
           ${e.encrypted?' <span class="badge badge-warn">Encrypted</span>':''}
-          <div style="color:var(--muted);font-size:12px">${e.method===8?'Deflate':'Store'} · ${fmtSize(e.compSize)} → ${fmtSize(e.uncompSize)}</div>
+          <div style="color:var(--muted);font-size:12px">${esc(e.methodLabel||(e.method===8?'Deflate':'Store'))} · ${fmtSize(e.compSize)} → ${fmtSize(e.uncompSize)}</div>
         </div>
         <div style="display:flex;gap:6px;flex-shrink:0">
           <button type="button" class="btn btn-sm" data-zprev="${i}">Preview</button>
@@ -3267,9 +3353,65 @@ IMPL['zip-tool']=()=>{
     }));
   };
   const openArchive=async(buf,name)=>{
-    $('#ztErr').textContent='';clearPreview();
+    lastBuf=buf;lastName=name;$('#ztErr').textContent='';clearPreview();
+    const low=String(name||'').toLowerCase();
+    const pwd=$('#ztPwd').value||'';
     try{
-      const arc=readZip(buf);
+      let arc;
+      if(low.endsWith('.tar.gz')||low.endsWith('.tgz')){
+        $('#ztExtStats').textContent='Decompressing TAR.GZ locally…';
+        const tarU8=await gunzipBytes(new Uint8Array(buf));
+        arc=parseTarBytes(tarU8);
+      }else if(low.endsWith('.tar')){
+        arc=parseTarBytes(new Uint8Array(buf));
+      }else if(/\.(rar|7z|bz2|xz|cab|iso)$/i.test(low)){
+        $('#ztExtStats').textContent=`Loading libarchive.js WASM to unpack ${name}…`;
+        const Archive=await ensureLibArchive();
+        const fObj=new File([buf],name);
+        const inst=await Archive.open(fObj);
+        if(pwd&&typeof inst.usePassword==='function')await inst.usePassword(pwd);
+        const obj=await inst.extractFiles();
+        const flat=[];let totalUncomp=0;
+        const walk=(node,prefix='')=>{
+          for(const [k,v] of Object.entries(node||{})){
+            const full=prefix?prefix+'/'+k:k;
+            if(v instanceof File){
+              if(v.size>BOMB_FILE)throw new Error(`Archive bomb guard: "${full}" exceeds 256 MB limit.`);
+              totalUncomp+=v.size;if(totalUncomp>BOMB_TOTAL)throw new Error('Archive bomb guard: archive exceeds 512 MB limit.');
+              const unsafePath=/^(\/|\\|[a-zA-Z]:)/.test(full)||full.split(/[\\/]/).includes('..');
+              const safeName=full.replace(/\\/g,'/').split('/').filter(s=>s&&s!=='..'&&s!=='.').join('/')||'entry';
+              flat.push({name:full,safeName,unsafePath,isDir:false,methodLabel:low.split('.').pop().toUpperCase(),compSize:v.size,uncompSize:v.size,encrypted:Boolean(pwd),bytes:async()=>new Uint8Array(await v.arrayBuffer())});
+            }else if(v&&typeof v==='object')walk(v,full);
+          }
+        };
+        walk(obj);
+        arc={entries:flat,totalComp:buf.byteLength,totalUncomp};
+      }else{
+        arc=readZip(buf);
+        // Zip-bomb check before extraction
+        if(arc.totalUncomp>BOMB_TOTAL)throw new Error(`Zip-bomb guard: total uncompressed size (${fmtSize(arc.totalUncomp)}) exceeds 512 MB safety limit.`);
+        for(const e of arc.entries){
+          if(e.uncompSize>BOMB_FILE)throw new Error(`Zip-bomb guard: "${e.name}" (${fmtSize(e.uncompSize)}) exceeds 256 MB limit.`);
+          if(e.uncompSize>10*1024*1024&&e.compSize>0&&(e.uncompSize/e.compSize)>100)throw new Error(`Zip-bomb guard: suspicious compression ratio (${Math.round(e.uncompSize/e.compSize)}×) on "${e.name}".`);
+        }
+        // If encrypted ZIP and password provided, switch to @zip.js/zip.js (AES-256 / ZipCrypto)
+        if(arc.entries.some(e=>e.encrypted)){
+          if(!pwd)throw new Error('This ZIP is password-protected — enter the password above and re-open.');
+          $('#ztExtStats').textContent='Loading zip.js to decrypt password-protected ZIP…';
+          const zipLib=await loadExternalScript(ZIPJS_CDNS,()=>window.zip);
+          const reader=new zipLib.ZipReader(new zipLib.Uint8ArrayReader(new Uint8Array(buf)),{password:pwd});
+          const zEntries=await reader.getEntries();
+          arc.entries=zEntries.map(ze=>{
+            const unsafePath=/^(\/|\\|[a-zA-Z]:)/.test(ze.filename)||ze.filename.split(/[\\/]/).includes('..');
+            const safeName=ze.filename.replace(/\\/g,'/').split('/').filter(s=>s&&s!=='..'&&s!=='.').join('/')||'entry';
+            return {
+              name:ze.filename,safeName,unsafePath,isDir:ze.directory,methodLabel:'ZIP (Encrypted)',
+              compSize:ze.compressedSize,uncompSize:ze.uncompressedSize,encrypted:ze.encrypted,
+              bytes:()=>ze.getData(new zipLib.Uint8ArrayWriter(),{password:pwd})
+            };
+          });
+        }
+      }
       extEntries=arc.entries;
       const filesOnly=arc.entries.filter(e=>!e.isDir).length;
       const ratio=arc.totalUncomp>0?Math.round((1-arc.totalComp/arc.totalUncomp)*100):0;
@@ -3277,6 +3419,11 @@ IMPL['zip-tool']=()=>{
       renderExtList();
     }catch(e){$('#ztErr').textContent=e.message;extEntries=[];renderExtList();}
   };
+  $('#ztPwd').addEventListener('change',()=>{if(lastBuf)openArchive(lastBuf,lastName);});
+  $('#ztSampleTar').addEventListener('click',async()=>{
+    const gz=await makeSampleTarGz();
+    await openArchive(gz.buffer,'sample-logs.tar.gz');
+  });
   const renderCreList=()=>{
     $('#ztBuildBtn').disabled=!queued.length;
     $('#ztCreList').innerHTML=queued.length?queued.map((q,i)=>`
@@ -7846,6 +7993,518 @@ IMPL['html-to-markdown']=()=>{
     location.href='/tools/llm-token-counter/';
   });
   run();
+};
+
+/* ---------- v0.11.0: Vertical Video Maker (16:9 → 9:16 / 4:5 / 1:1 via FFmpeg WASM) ---------- */
+IMPL['vertical-video-maker']=()=>{
+  let srcFile=null,outUrl=null;
+  const PRESETS={
+    '9x16':{w:720,h:1280,label:'9:16 TikTok / Reels / Shorts (720×1280)'},
+    '9x16hd':{w:1080,h:1920,label:'9:16 Full HD (1080×1920)'},
+    '4x5':{w:720,h:900,label:'4:5 Instagram Feed (720×900)'},
+    '1x1':{w:720,h:720,label:'1:1 Square Social (720×720)'}
+  };
+  box.innerHTML=`
+  <div style="margin-bottom:10px"><span class="badge badge-safe">🔒 Local FFmpeg.wasm · 9:16 / 4:5 / 1:1 · Blurred Fill or Crop · Zero Watermark</span></div>
+  <div class="drop" id="vvDrop">Drop a landscape 16:9 video (MP4, MOV, WebM, MKV…), or click to choose<br><small>Convert to vertical TikTok / Reels / Shorts with blurred background fill or center crop</small></div>
+  <input type="file" id="vvFile" accept="video/*,.mp4,.mov,.webm,.mkv" hidden>
+  <div class="btns" style="margin:10px 0">
+    <button type="button" class="btn btn-sm" id="vvSample">🎬 Generate 2s 16:9 Test Video</button>
+    <span id="vvMeta" style="color:var(--muted);font-size:13px;align-self:center"></span>
+  </div>
+  <div class="row" style="margin-top:8px">
+    <div><label class="lbl">Target Aspect Ratio</label><select id="vvRatio">${Object.entries(PRESETS).map(([k,p])=>`<option value="${k}">${p.label}</option>`).join('')}</select></div>
+    <div><label class="lbl">Framing Mode</label><select id="vvFit">
+      <option value="blur" selected>Blurred Background Fill (模糊填邊)</option>
+      <option value="crop">Center Crop (置中裁切滿版)</option>
+      <option value="pad">Solid Color Bars (純色填邊)</option>
+    </select></div>
+    <div class="narrow" id="vvPadColWrap" hidden><label class="lbl">Bar Color</label><input type="color" id="vvPadCol" value="#14101f"></div>
+  </div>
+  <div class="btns" style="margin:12px 0">
+    <button type="button" class="btn primary" id="vvRun" disabled>📱 Convert to Vertical MP4</button>
+  </div>
+  <div class="prog-track" id="vvProgWrap" hidden><div class="prog-fill" id="vvProg"></div></div>
+  <p id="vvStatus" style="color:var(--muted);font-size:13.5px;margin:4px 0"></p>
+  <p class="err" id="vvErr"></p>
+  <div id="vvOut" class="tool-box" style="margin-top:12px;padding:14px;text-align:center" hidden></div>`;
+
+  const setFile=f=>{
+    if(!f)return;
+    srcFile=f;$('#vvRun').disabled=false;$('#vvErr').textContent='';$('#vvOut').hidden=true;
+    $('#vvMeta').textContent=`Selected: ${f.name} (${fmtSize(f.size)})`;
+  };
+  const d=$('#vvDrop'),f=$('#vvFile');
+  d.addEventListener('click',()=>f.click());
+  d.addEventListener('dragover',e=>{e.preventDefault();d.classList.add('over');});
+  d.addEventListener('dragleave',()=>d.classList.remove('over'));
+  d.addEventListener('drop',e=>{e.preventDefault();d.classList.remove('over');setFile(e.dataTransfer.files[0]);});
+  f.addEventListener('change',()=>setFile(f.files[0]));
+  $('#vvFit').addEventListener('change',()=>{$('#vvPadColWrap').hidden=$('#vvFit').value!=='pad';});
+  $('#vvSample').addEventListener('click',async()=>{
+    $('#vvStatus').textContent='Generating 2s 16:9 test video…';
+    try{const fl=await generateSampleWebmVideo();setFile(fl);$('#vvStatus').textContent='✓ 16:9 test video ready. Click “Convert to Vertical MP4”.';}
+    catch(e){$('#vvErr').textContent=e.message;}
+  });
+  $('#vvRun').addEventListener('click',async()=>{
+    if(!srcFile)return;
+    $('#vvErr').textContent='';$('#vvOut').hidden=true;$('#vvRun').disabled=true;$('#vvProgWrap').hidden=false;$('#vvProg').style.width='6%';
+    try{
+      const p=PRESETS[$('#vvRatio').value],fit=$('#vvFit').value;
+      const inExt=(srcFile.name.split('.').pop()||'mp4').replace(/[^a-z0-9]/gi,'')||'mp4';
+      let vf='';
+      if(fit==='blur')vf=`split[bg][fg];[bg]scale=${p.w}:${p.h}:force_original_aspect_ratio=increase,crop=${p.w}:${p.h},boxblur=16:2[bgb];[fg]scale=${p.w}:${p.h}:force_original_aspect_ratio=decrease[fgs];[bgb][fgs]overlay=(W-w)/2:(H-h)/2`;
+      else if(fit==='crop')vf=`scale=${p.w}:${p.h}:force_original_aspect_ratio=increase,crop=${p.w}:${p.h}`;
+      else vf=`scale=${p.w}:${p.h}:force_original_aspect_ratio=decrease,pad=${p.w}:${p.h}:(ow-iw)/2:(oh-ih)/2:color=${$('#vvPadCol').value}`;
+      const args=['-i','in.'+inExt,'-vf',vf,'-c:v','libx264','-preset','ultrafast','-crf','23','-pix_fmt','yuv420p','-c:a','aac','-b:a','128k','-movflags','+faststart','-y','out.mp4'];
+      const res=await ffmpegRunJob({
+        inName:'in.'+inExt,outName:'out.mp4',data:await srcFile.arrayBuffer(),args,
+        onStatus:m=>{$('#vvStatus').textContent=m;},
+        onProgress:pct=>{$('#vvProg').style.width=pct+'%';}
+      });
+      $('#vvProg').style.width='100%';
+      const blob=new Blob([res.buffer],{type:'video/mp4'});
+      if(outUrl)URL.revokeObjectURL(outUrl);outUrl=URL.createObjectURL(blob);
+      const dlName=srcFile.name.replace(/\.[^.]+$/,'')+`-${$('#vvRatio').value}.mp4`;
+      $('#vvStatus').textContent=`✓ Done in ${(res.convMs/1000).toFixed(2)}s (${p.w}×${p.h}, ${fmtSize(blob.size)}, zero watermark)`;
+      $('#vvOut').hidden=false;
+      $('#vvOut').innerHTML=`<div class="demo-head" style="margin-bottom:8px"><strong>${esc(dlName)}</strong><span class="badge badge-safe">${p.w}×${p.h} · ${fmtSize(blob.size)} · ${(res.convMs/1000).toFixed(2)}s</span></div><video controls src="${outUrl}" style="max-width:100%;max-height:380px;border-radius:10px;background:#000"></video><div class="btns" style="justify-content:center;margin-top:10px"><button type="button" class="btn primary" id="vvDl">⬇ Download ${esc(dlName)}</button></div>`;
+      $('#vvDl').addEventListener('click',()=>download(dlName,blob,'video/mp4'));
+    }catch(e){$('#vvErr').textContent=e.message;$('#vvStatus').textContent='';}
+    finally{$('#vvRun').disabled=!srcFile;}
+  });
+};
+
+/* ---------- v0.11.0: PNG to SVG Vectorizer (imagetracerjs Public Domain, unlimited) ---------- */
+IMPL['png-to-svg']=()=>{
+  const TRACER_CDNS=['https://cdn.jsdelivr.net/npm/imagetracerjs@1.2.6/imagetracer_v1.2.6.min.js','https://unpkg.com/imagetracerjs@1.2.6/imagetracer_v1.2.6.min.js'];
+  let srcCv=null,lastSvg='',fileName='vector';
+  box.innerHTML=`
+  <div style="margin-bottom:10px"><span class="badge badge-safe">🔒 100% Local Vector Tracing · Unlimited Free · Zero Uploads</span></div>
+  <div class="drop" id="psDrop">Drop a PNG, JPG, or WebP logo/icon, click to choose, or press <kbd>Ctrl V</kbd><br><small>Traces raster pixels into clean editable multi-color SVG paths locally</small></div>
+  <input type="file" id="psFile" accept="image/*" hidden>
+  <div class="btns" style="margin:10px 0">
+    <button type="button" class="btn btn-sm" id="psSample">Load sample geometric logo</button>
+  </div>
+  <div id="psStage" hidden>
+    <div class="row" style="margin:8px 0">
+      <div class="narrow"><label class="lbl">Preset</label><select id="psPreset">
+        <option value="logo" selected>Flat Logo / Icon (8 colors)</option>
+        <option value="detail">Detailed (16 colors)</option>
+        <option value="poster">Posterized (4 colors)</option>
+        <option value="bw">Black &amp; White (2 colors)</option>
+      </select></div>
+      <div class="narrow"><label class="lbl">Colors: <span id="psColL">8</span></label><input type="range" id="psCol" min="2" max="32" value="8"></div>
+      <div class="narrow"><label class="lbl">Smoothness: <span id="psSmL">1.0</span></label><input type="range" id="psSm" min="0.2" max="4" step="0.2" value="1"></div>
+      <div class="narrow"><label class="lbl">Despeckle: <span id="psDsL">8</span></label><input type="range" id="psDs" min="0" max="32" value="8"></div>
+    </div>
+    <div class="btns" style="margin:8px 0">
+      <button type="button" class="btn primary btn-sm" id="psTrace">✦ Vectorize to SVG</button>
+      <button type="button" class="btn btn-sm" id="psCopy" disabled>Copy SVG Code</button>
+      <button type="button" class="btn btn-sm" id="psDl" disabled>⬇ Download .svg</button>
+    </div>
+    <p id="psStat" style="color:var(--muted);font-size:13.5px;margin:4px 0"></p>
+    <p class="err" id="psErr"></p>
+    <div class="row" style="margin-top:10px;align-items:start">
+      <div class="tool-box" style="padding:12px;text-align:center"><div class="lbl">Original Raster</div><canvas id="psOrig" style="max-width:100%;max-height:300px;border-radius:8px;background:repeating-conic-gradient(var(--chk1) 0% 25%,var(--chk2) 0% 50%) 0 0/18px 18px"></canvas></div>
+      <div class="tool-box" style="padding:12px;text-align:center"><div class="lbl">Vectorized SVG</div><div id="psSvgOut" style="background:repeating-conic-gradient(var(--chk1) 0% 25%,var(--chk2) 0% 50%) 0 0/18px 18px;border-radius:8px;padding:8px;overflow:auto;max-height:316px"></div></div>
+    </div>
+  </div>`;
+
+  const traceNow=async()=>{
+    if(!srcCv)return;
+    $('#psErr').textContent='';$('#psStat').textContent='Tracing vector paths locally…';
+    try{
+      const IT=await loadExternalScript(TRACER_CDNS,()=>window.ImageTracer);
+      const t0=performance.now();
+      const id=srcCv.getContext('2d').getImageData(0,0,srcCv.width,srcCv.height);
+      const sm=Number($('#psSm').value)||1;
+      const svg=IT.imagedataToSVG(id,{
+        numberofcolors:Number($('#psCol').value)||8,
+        ltres:sm,qtres:sm,pathomit:Number($('#psDs').value)||8,
+        roundcoords:1,viewbox:true,desc:false
+      });
+      lastSvg=svg;
+      const paths=(svg.match(/<path\b/g)||[]).length;
+      $('#psSvgOut').innerHTML=svg;
+      const svgEl=$('#psSvgOut svg');if(svgEl){svgEl.style.maxWidth='100%';svgEl.style.height='auto';svgEl.style.maxHeight='296px';}
+      $('#psCopy').disabled=false;$('#psDl').disabled=false;
+      $('#psStat').textContent=`✓ Vectorized in ${Math.round(performance.now()-t0)}ms · ${paths} SVG path(s) · ${fmtSize(svg.length)}`;
+    }catch(e){$('#psErr').textContent=e.message;$('#psStat').textContent='';}
+  };
+  const setRaster=(cv,name)=>{
+    srcCv=cv;fileName=(name||'vector').replace(/\.[^.]+$/,'');
+    const o=$('#psOrig');o.width=cv.width;o.height=cv.height;o.getContext('2d').drawImage(cv,0,0);
+    $('#psStage').hidden=false;traceNow();
+  };
+  const loadFile=async f=>{
+    if(!f||!f.type.startsWith('image/'))return;
+    const bmp=await createImageBitmap(f);
+    const s=Math.min(1,768/Math.max(bmp.width,bmp.height));
+    const c=document.createElement('canvas');c.width=Math.round(bmp.width*s);c.height=Math.round(bmp.height*s);
+    c.getContext('2d').drawImage(bmp,0,0,c.width,c.height);bmp.close();
+    setRaster(c,f.name);
+  };
+  const d=$('#psDrop'),f=$('#psFile');
+  d.addEventListener('click',()=>f.click());
+  d.addEventListener('dragover',e=>{e.preventDefault();d.classList.add('over');});
+  d.addEventListener('dragleave',()=>d.classList.remove('over'));
+  d.addEventListener('drop',e=>{e.preventDefault();d.classList.remove('over');loadFile(e.dataTransfer.files[0]);});
+  f.addEventListener('change',()=>loadFile(f.files[0]));
+  document.addEventListener('paste',e=>{
+    if(document.body.dataset.tool!=='png-to-svg')return;
+    const it=[...(e.clipboardData?.items||[])].find(x=>x.type.startsWith('image/'));
+    if(it)loadFile(it.getAsFile());
+  });
+  $('#psPreset').addEventListener('change',()=>{
+    const map={logo:[8,1,8],detail:[16,0.6,4],poster:[4,1.6,12],bw:[2,1.2,10]};
+    const [c,s,ds]=map[$('#psPreset').value];
+    $('#psCol').value=c;$('#psSm').value=s;$('#psDs').value=ds;
+    $('#psColL').textContent=c;$('#psSmL').textContent=s;$('#psDsL').textContent=ds;
+    traceNow();
+  });
+  ['psCol','psSm','psDs'].forEach(id=>$('#'+id).addEventListener('input',()=>{
+    $('#psColL').textContent=$('#psCol').value;$('#psSmL').textContent=$('#psSm').value;$('#psDsL').textContent=$('#psDs').value;
+  }));
+  $('#psTrace').addEventListener('click',traceNow);
+  $('#psCopy').addEventListener('click',()=>copyText(lastSvg));
+  $('#psDl').addEventListener('click',()=>download(`${fileName}.svg`,lastSvg,'image/svg+xml'));
+  $('#psSample').addEventListener('click',()=>{
+    const c=document.createElement('canvas');c.width=360;c.height=360;
+    const ctx=c.getContext('2d');ctx.fillStyle='#141024';ctx.fillRect(0,0,360,360);
+    ctx.strokeStyle='#f5c542';ctx.lineWidth=30;ctx.lineCap='round';ctx.beginPath();ctx.moveTo(85,275);ctx.lineTo(225,135);ctx.stroke();
+    ctx.fillStyle='#a78bfa';ctx.beginPath();ctx.moveTo(265,55);ctx.lineTo(282,95);ctx.lineTo(322,112);ctx.lineTo(282,129);ctx.lineTo(265,169);ctx.lineTo(248,129);ctx.lineTo(208,112);ctx.lineTo(248,95);ctx.closePath();ctx.fill();
+    ctx.fillStyle='#ffffff';ctx.beginPath();ctx.arc(265,112,16,0,Math.PI*2);ctx.fill();
+    setRaster(c,'wandtools-logo.png');
+  });
+};
+
+/* ---------- v0.11.0: PDF Annotator (Highlight / Pen / Sticky Notes — Non-Destructive) ---------- */
+IMPL['pdf-annotator']=()=>{
+  let pdfBytes=null,pdfName='document',pdfDocJs=null,numPages=0,curPage=1,basePageCv=null;
+  let tool='highlight',annotsByPage={}; // { [p]: [{type:'highlight'|'pen'|'note', ...}] }
+  let dragS=null,dragC=null,penPts=null;
+
+  box.innerHTML=`
+  <div style="margin-bottom:10px"><span class="badge badge-safe">🔒 Non-Destructive PDF Annotations · Original text stays 100% selectable · Zero uploads</span></div>
+  <div class="drop" id="paDrop">Drop a PDF here, or click to choose<br><small>Add translucent highlights, freehand pen ink &amp; sticky notes locally</small></div>
+  <input type="file" id="paFile" accept="application/pdf,.pdf" hidden>
+  <div class="btns" style="margin:10px 0">
+    <button type="button" class="btn btn-sm" id="paSample">Load sample 2-page PDF</button>
+  </div>
+  <div id="paStage" hidden>
+    <div class="btns" style="margin:8px 0">
+      <button type="button" class="btn btn-sm primary" data-patool="highlight">🖍 Highlight</button>
+      <button type="button" class="btn btn-sm" data-patool="pen">✏ Freehand Pen</button>
+      <button type="button" class="btn btn-sm" data-patool="note">📌 Sticky Note</button>
+      <select id="paCol" style="max-width:130px;padding:6px 8px;font-size:13px">
+        <option value="#facc15" selected>Yellow</option><option value="#4ade80">Green</option>
+        <option value="#f472b6">Pink</option><option value="#38bdf8">Blue</option>
+        <option value="#ef4444">Red</option><option value="#111827">Black</option>
+      </select>
+      <button type="button" class="btn btn-sm" id="paUndo">↩ Undo</button>
+      <button type="button" class="btn btn-sm" id="paClear">Clear Page</button>
+    </div>
+    <div id="paNoteBar" hidden style="margin:6px 0">
+      <label class="lbl">Sticky Note Text (click anywhere on the PDF page to place)</label>
+      <input type="text" id="paNoteTxt" value="Check this clause before signing">
+    </div>
+    <div class="demo-head" style="margin:8px 0">
+      <span id="paCount" class="badge">0 annotations</span>
+      <div style="display:flex;gap:6px;align-items:center">
+        <button type="button" class="btn btn-sm" id="paPrev">‹</button>
+        <span id="paPgLbl" style="font-size:13px;color:var(--muted)">Page 1 / 1</span>
+        <button type="button" class="btn btn-sm" id="paNext">›</button>
+      </div>
+    </div>
+    <div style="text-align:center"><div class="sig-stage"><canvas id="paCv"></canvas></div></div>
+    <div id="paNotesList" style="margin-top:10px"></div>
+    <div class="btns" style="margin-top:12px">
+      <button type="button" class="btn primary" id="paExport">⬇ Download Annotated PDF</button>
+    </div>
+  </div>
+  <p id="paStatus" style="color:var(--muted);font-size:13.5px;margin:6px 0"></p>
+  <p class="err" id="paErr"></p>`;
+
+  const hexRgb=h=>[parseInt(h.slice(1,3),16)/255,parseInt(h.slice(3,5),16)/255,parseInt(h.slice(5,7),16)/255];
+  const drawOverlay=()=>{
+    if(!basePageCv)return;
+    const cv=$('#paCv');cv.width=basePageCv.width;cv.height=basePageCv.height;
+    const ctx=cv.getContext('2d');ctx.drawImage(basePageCv,0,0);
+    const list=[...(annotsByPage[curPage]||[])];
+    if(tool==='highlight'&&dragS&&dragC)list.push({type:'highlight',x:Math.min(dragS.x,dragC.x),y:Math.min(dragS.y,dragC.y),w:Math.abs(dragC.x-dragS.x),h:Math.abs(dragC.y-dragS.y),color:$('#paCol').value});
+    if(tool==='pen'&&penPts&&penPts.length>1)list.push({type:'pen',pts:penPts,color:$('#paCol').value});
+    let noteNum=0;
+    for(const a of list){
+      ctx.save();
+      if(a.type==='highlight'){
+        ctx.globalAlpha=0.38;ctx.fillStyle=a.color;
+        ctx.fillRect(a.x*cv.width,a.y*cv.height,a.w*cv.width,a.h*cv.height);
+      }else if(a.type==='pen'&&a.pts.length>1){
+        ctx.strokeStyle=a.color;ctx.lineWidth=3;ctx.lineCap='round';ctx.lineJoin='round';
+        ctx.beginPath();
+        a.pts.forEach((p,i)=>i?ctx.lineTo(p.x*cv.width,p.y*cv.height):ctx.moveTo(p.x*cv.width,p.y*cv.height));
+        ctx.stroke();
+      }else if(a.type==='note'){
+        noteNum++;
+        const nx=a.x*cv.width,ny=a.y*cv.height;
+        ctx.fillStyle='#fef08a';ctx.strokeStyle='#ca8a04';ctx.lineWidth=2;
+        ctx.fillRect(nx,ny,160,44);ctx.strokeRect(nx,ny,160,44);
+        ctx.fillStyle='#1e293b';ctx.font='bold 12px system-ui';ctx.fillText(`#${noteNum} Note`,nx+8,ny+16);
+        ctx.font='11px system-ui';ctx.fillText(String(a.text||'').slice(0,22),nx+8,ny+33);
+      }
+      ctx.restore();
+    }
+    const tot=Object.values(annotsByPage).reduce((s,arr)=>s+arr.length,0);
+    $('#paCount').textContent=`${tot} annotation(s) · ${(annotsByPage[curPage]||[]).length} on p.${curPage}`;
+    const notes=(annotsByPage[curPage]||[]).filter(a=>a.type==='note');
+    $('#paNotesList').innerHTML=notes.length?`<div class="zip-list">${notes.map((n,i)=>`<div class="zip-row"><span>📌 <strong>Note #${i+1} (p.${curPage}):</strong> ${esc(n.text)}</span></div>`).join('')}</div>`:'';
+  };
+  const renderPage=async pNum=>{
+    if(!pdfDocJs)return;
+    curPage=Math.max(1,Math.min(numPages,pNum));
+    $('#paPgLbl').textContent=`Page ${curPage} / ${numPages}`;
+    const page=await pdfDocJs.getPage(curPage);
+    const vp1=page.getViewport({scale:1});
+    const maxW=Math.min(680,Math.max(300,box.clientWidth-60));
+    const vp=page.getViewport({scale:maxW/vp1.width});
+    const off=document.createElement('canvas');off.width=Math.round(vp.width);off.height=Math.round(vp.height);
+    const oCtx=off.getContext('2d');oCtx.fillStyle='#fff';oCtx.fillRect(0,0,off.width,off.height);
+    await page.render({canvasContext:oCtx,viewport:vp}).promise;
+    basePageCv=off;drawOverlay();
+  };
+  const loadPdf=async(bytes,name)=>{
+    $('#paErr').textContent='';$('#paStatus').textContent='Loading PDF.js preview…';
+    try{
+      pdfBytes=bytes;pdfName=(name||'document').replace(/\.pdf$/i,'');annotsByPage={};
+      const lib=await ensurePdfJs();
+      pdfDocJs=await lib.getDocument({data:bytes.slice()}).promise;
+      numPages=pdfDocJs.numPages;curPage=1;$('#paStage').hidden=false;
+      await renderPage(1);
+      $('#paStatus').textContent=`✓ Loaded ${name} (${numPages} page(s)). Choose Highlight, Pen, or Sticky Note.`;
+    }catch(e){$('#paErr').textContent=e.message;$('#paStatus').textContent='';}
+  };
+  const cv=$('#paCv');
+  const pt=e=>{const r=cv.getBoundingClientRect();return{x:Math.max(0,Math.min(1,(e.clientX-r.left)/r.width)),y:Math.max(0,Math.min(1,(e.clientY-r.top)/r.height))};};
+  cv.addEventListener('pointerdown',e=>{
+    if(!basePageCv)return;
+    const p=pt(e);
+    if(tool==='note'){
+      const txt=$('#paNoteTxt').value.trim()||'Note';
+      (annotsByPage[curPage]=annotsByPage[curPage]||[]).push({type:'note',x:Math.min(0.74,p.x),y:Math.min(0.92,p.y),text:txt});
+      drawOverlay();return;
+    }
+    cv.setPointerCapture(e.pointerId);
+    if(tool==='highlight'){dragS=p;dragC=p;}
+    else if(tool==='pen'){penPts=[p];}
+  });
+  cv.addEventListener('pointermove',e=>{
+    if(tool==='highlight'&&dragS){dragC=pt(e);drawOverlay();}
+    else if(tool==='pen'&&penPts){penPts.push(pt(e));drawOverlay();}
+  });
+  cv.addEventListener('pointerup',()=>{
+    if(tool==='highlight'&&dragS&&dragC){
+      const x=Math.min(dragS.x,dragC.x),y=Math.min(dragS.y,dragC.y),w=Math.abs(dragC.x-dragS.x),h=Math.abs(dragC.y-dragS.y);
+      if(w>0.01&&h>0.008)(annotsByPage[curPage]=annotsByPage[curPage]||[]).push({type:'highlight',x,y,w,h,color:$('#paCol').value});
+    }else if(tool==='pen'&&penPts&&penPts.length>1){
+      (annotsByPage[curPage]=annotsByPage[curPage]||[]).push({type:'pen',pts:penPts,color:$('#paCol').value});
+    }
+    dragS=null;dragC=null;penPts=null;drawOverlay();
+  });
+
+  $('#paExport').addEventListener('click',async()=>{
+    if(!pdfBytes)return;
+    $('#paErr').textContent='';$('#paExport').disabled=true;$('#paStatus').textContent='Embedding non-destructive vector annotations via pdf-lib…';
+    try{
+      const {PDFDocument,rgb}=await ensurePdfLib();
+      const doc=await PDFDocument.load(pdfBytes);
+      const pages=doc.getPages();
+      for(let i=0;i<pages.length;i++){
+        const pNum=i+1,list=annotsByPage[pNum]||[];
+        if(!list.length)continue;
+        const page=pages[i],{width,height}=page.getSize();
+        // Vector translucent highlights directly on original page (original text remains 100% untouched & selectable!)
+        for(const a of list.filter(x=>x.type==='highlight')){
+          const [r,g,b]=hexRgb(a.color);
+          page.drawRectangle({x:a.x*width,y:height-(a.y+a.h)*height,width:a.w*width,height:a.h*height,color:rgb(r,g,b),opacity:0.35});
+        }
+        // Pen strokes & sticky notes (supports CJK notes too!) rendered on transparent overlay PNG
+        const overlayItems=list.filter(x=>x.type==='pen'||x.type==='note');
+        if(overlayItems.length){
+          const oc=document.createElement('canvas');oc.width=Math.round(width*2);oc.height=Math.round(height*2);
+          const ctx=oc.getContext('2d');let nIdx=0;
+          for(const a of overlayItems){
+            if(a.type==='pen'&&a.pts.length>1){
+              ctx.strokeStyle=a.color;ctx.lineWidth=4;ctx.lineCap='round';ctx.lineJoin='round';
+              ctx.beginPath();
+              a.pts.forEach((p,k)=>k?ctx.lineTo(p.x*oc.width,p.y*oc.height):ctx.moveTo(p.x*oc.width,p.y*oc.height));
+              ctx.stroke();
+            }else if(a.type==='note'){
+              nIdx++;
+              const nx=a.x*oc.width,ny=a.y*oc.height;
+              ctx.fillStyle='#fef08a';ctx.strokeStyle='#ca8a04';ctx.lineWidth=3;
+              ctx.fillRect(nx,ny,300,82);ctx.strokeRect(nx,ny,300,82);
+              ctx.fillStyle='#1e293b';ctx.font='bold 22px system-ui,"PingFang HK",sans-serif';ctx.fillText(`#${nIdx} Note`,nx+14,ny+30);
+              ctx.font='20px system-ui,"PingFang HK",sans-serif';ctx.fillText(String(a.text||'').slice(0,24),nx+14,ny+62);
+            }
+          }
+          const pb=await new Promise(r=>oc.toBlob(r,'image/png'));
+          const img=await doc.embedPng(await pb.arrayBuffer());
+          page.drawImage(img,{x:0,y:0,width,height});
+        }
+      }
+      const out=await doc.save();
+      const outName=`${pdfName}-annotated.pdf`;
+      download(outName,new Blob([out],{type:'application/pdf'}),'application/pdf');
+      $('#paStatus').textContent=`✓ Exported ${outName} (${fmtSize(out.byteLength)} — original PDF text preserved & selectable)`;
+    }catch(e){$('#paErr').textContent=e.message;$('#paStatus').textContent='';}
+    finally{$('#paExport').disabled=false;}
+  });
+
+  $$('[data-patool]').forEach(b=>b.addEventListener('click',()=>{
+    tool=b.dataset.patool;$$('[data-patool]').forEach(x=>x.classList.toggle('primary',x===b));
+    $('#paNoteBar').hidden=tool!=='note';
+  }));
+  const d=$('#paDrop'),f=$('#paFile');
+  d.addEventListener('click',()=>f.click());
+  d.addEventListener('dragover',e=>{e.preventDefault();d.classList.add('over');});
+  d.addEventListener('dragleave',()=>d.classList.remove('over'));
+  d.addEventListener('drop',async e=>{e.preventDefault();d.classList.remove('over');const fl=e.dataTransfer.files[0];if(fl)loadPdf(new Uint8Array(await fl.arrayBuffer()),fl.name);});
+  f.addEventListener('change',async()=>{const fl=f.files[0];if(fl)loadPdf(new Uint8Array(await fl.arrayBuffer()),fl.name);});
+  $('#paPrev').addEventListener('click',()=>renderPage(curPage-1));
+  $('#paNext').addEventListener('click',()=>renderPage(curPage+1));
+  $('#paUndo').addEventListener('click',()=>{if(annotsByPage[curPage]?.length){annotsByPage[curPage].pop();drawOverlay();}});
+  $('#paClear').addEventListener('click',()=>{annotsByPage[curPage]=[];drawOverlay();});
+  $('#paSample').addEventListener('click',()=>loadPdf(makeSampleTwoPagePdf(),'sample-review.pdf'));
+};
+
+/* ---------- v0.11.0: Invoice Extractor to CSV / Excel (Batch Digital PDFs, unlimited pages) ---------- */
+IMPL['invoice-extractor']=()=>{
+  let rows=[]; // [{file,vendor,invoiceNumber,invoiceDate,dueDate,currency,subtotal,tax,total,mathOk,pages,raw}]
+  box.innerHTML=`
+  <div style="margin-bottom:10px"><span class="badge badge-safe">🔒 Local PDF.js · Unlimited Invoices &amp; Pages · Automatic Subtotal + Tax = Total Check</span></div>
+  <div class="drop" id="ieDrop">Drop one or multiple digital PDF invoices here, or click to select<br><small>Batch-extracts vendor, invoice #, dates, currency, subtotal, tax &amp; grand total locally</small></div>
+  <input type="file" id="ieFiles" accept="application/pdf,.pdf" multiple hidden>
+  <div class="btns" style="margin:10px 0">
+    <button type="button" class="btn btn-sm" id="ieSample">Load 3 sample PDF invoices (HKD / USD / EUR)</button>
+    <button type="button" class="btn btn-sm" id="ieClear">Clear</button>
+  </div>
+  <p id="ieStatus" style="color:var(--muted);font-size:13.5px;margin:4px 0"></p>
+  <p class="err" id="ieErr"></p>
+  <div id="ieResults" hidden>
+    <div id="ieSummary" class="row" style="margin:10px 0"></div>
+    <div class="btns" style="margin:8px 0">
+      <button type="button" class="btn primary btn-sm" id="ieDlCsv">⬇ Download Excel CSV (UTF-8 BOM)</button>
+      <button type="button" class="btn btn-sm" id="ieDlJson">⬇ Download JSON</button>
+      <button type="button" class="btn btn-sm" id="ieCopyTsv">Copy TSV (Sheets)</button>
+    </div>
+    <div style="overflow-x:auto">
+      <table class="stmt-tbl">
+        <thead><tr><th>File</th><th>Vendor</th><th>Invoice #</th><th>Date</th><th>Curr</th><th style="text-align:right">Subtotal</th><th style="text-align:right">Tax</th><th style="text-align:right">Total</th><th>Math</th><th></th></tr></thead>
+        <tbody id="ieBody"></tbody>
+      </table>
+    </div>
+  </div>`;
+
+  const recompute=()=>{
+    if(!rows.length){$('#ieResults').hidden=true;return;}
+    $('#ieResults').hidden=false;
+    const byCurr={};let okCnt=0,misCnt=0,totPages=0;
+    rows.forEach(r=>{
+      totPages+=r.pages||1;
+      if(r.subtotal!==null&&r.total!==null){
+        r.mathOk=Math.abs((Number(r.subtotal)+(Number(r.tax)||0))-Number(r.total))<=0.02;
+      }else r.mathOk=null;
+      if(r.mathOk===true)okCnt++;else if(r.mathOk===false)misCnt++;
+      if(r.total!==null)byCurr[r.currency]=(byCurr[r.currency]||0)+Number(r.total);
+    });
+    const sumStr=Object.entries(byCurr).map(([c,v])=>`${c} ${v.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2})}`).join(' · ')||'—';
+    $('#ieSummary').innerHTML=`
+      <div class="tool-box" style="padding:10px 12px"><div class="lbl">Invoices / Pages</div><div style="font-size:20px;font-weight:800">${rows.length} / ${totPages}p</div></div>
+      <div class="tool-box" style="padding:10px 12px;flex:2"><div class="lbl">Total Sum by Currency</div><div style="font-size:17px;font-weight:800;color:var(--accent)">${esc(sumStr)}</div></div>
+      <div class="tool-box" style="padding:10px 12px"><div class="lbl">Math Check</div><div style="font-size:15px;font-weight:750;color:${misCnt?'var(--warn)':'var(--green)'}">${misCnt?`⚠ ${misCnt} mismatch`:`✓ ${okCnt} verified`}</div></div>`;
+    $('#ieBody').innerHTML=rows.map((r,i)=>`
+      <tr class="${r.mathOk===false?'row-warn':''}">
+        <td style="font-size:12px;color:var(--muted);max-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(r.file)}">${esc(r.file)}</td>
+        <td><input type="text" data-ic="vendor" data-ii="${i}" value="${esc(r.vendor)}" style="min-width:130px"></td>
+        <td><input type="text" data-ic="invoiceNumber" data-ii="${i}" value="${esc(r.invoiceNumber)}" style="width:108px"></td>
+        <td><input type="text" data-ic="invoiceDate" data-ii="${i}" value="${esc(r.invoiceDate)}" style="width:96px"></td>
+        <td><input type="text" data-ic="currency" data-ii="${i}" value="${esc(r.currency)}" style="width:54px"></td>
+        <td><input type="text" data-ic="subtotal" data-ii="${i}" value="${r.subtotal!==null?Number(r.subtotal).toFixed(2):''}" style="width:82px;text-align:right"></td>
+        <td><input type="text" data-ic="tax" data-ii="${i}" value="${r.tax!==null?Number(r.tax).toFixed(2):''}" style="width:72px;text-align:right"></td>
+        <td><input type="text" data-ic="total" data-ii="${i}" value="${r.total!==null?Number(r.total).toFixed(2):''}" style="width:84px;text-align:right;font-weight:700"></td>
+        <td style="text-align:center;font-weight:700">${r.mathOk===true?'<span style="color:var(--green)">✓</span>':r.mathOk===false?'<span style="color:var(--warn)">!</span>':'—'}</td>
+        <td><button type="button" class="btn btn-sm" data-idel="${i}">✕</button></td>
+      </tr>`).join('');
+    $$('[data-ic]').forEach(inp=>inp.addEventListener('change',()=>{
+      const i=+inp.dataset.ii,col=inp.dataset.ic,v=inp.value.trim();
+      if(['subtotal','tax','total'].includes(col))rows[i][col]=v===''?null:Number(v.replace(/,/g,''));
+      else rows[i][col]=v;
+      recompute();
+    }));
+    $$('[data-idel]').forEach(b=>b.addEventListener('click',()=>{rows.splice(+b.dataset.idel,1);recompute();}));
+  };
+  const processFiles=async fileList=>{
+    $('#ieErr').textContent='';$('#ieStatus').textContent='Loading PDF.js locally…';
+    try{
+      const lib=await ensurePdfJs();
+      let done=0;
+      for(const f of fileList){
+        if(!f.name.toLowerCase().endsWith('.pdf'))continue;
+        $('#ieStatus').textContent=`Extracting ${f.name} (${++done}/${fileList.length})…`;
+        const doc=await lib.getDocument({data:new Uint8Array(await f.arrayBuffer())}).promise;
+        let fullText='';
+        for(let p=1;p<=doc.numPages;p++){
+          const page=await doc.getPage(p);
+          const tc=await page.getTextContent();
+          const items=tc.items.filter(it=>it.str&&it.str.trim()).map(it=>({x:it.transform[4],y:it.transform[5],str:it.str}));
+          items.sort((a,b)=>Math.abs(b.y-a.y)>3?b.y-a.y:a.x-b.x);
+          const ls=[];
+          for(const it of items){
+            const last=ls[ls.length-1];
+            if(last&&Math.abs(last.y-it.y)<=3.5)last.text+=' '+it.str;
+            else ls.push({y:it.y,text:it.str});
+          }
+          fullText+=ls.map(l=>l.text).join('\n')+'\n';
+        }
+        const parsed=window.wand.bank.parseInvoice(fullText,f.name);
+        rows.push({...parsed,pages:doc.numPages,raw:fullText});
+      }
+      recompute();
+      $('#ieStatus').textContent=`✓ Extracted ${rows.length} invoice(s) locally.`;
+    }catch(e){$('#ieErr').textContent=e.message;$('#ieStatus').textContent='';}
+  };
+  const d=$('#ieDrop'),f=$('#ieFiles');
+  d.addEventListener('click',()=>f.click());
+  d.addEventListener('dragover',e=>{e.preventDefault();d.classList.add('over');});
+  d.addEventListener('dragleave',()=>d.classList.remove('over'));
+  d.addEventListener('drop',e=>{e.preventDefault();d.classList.remove('over');processFiles(e.dataTransfer.files);});
+  f.addEventListener('change',()=>processFiles(f.files));
+  $('#ieClear').addEventListener('click',()=>{rows=[];recompute();$('#ieStatus').textContent='';});
+  $('#ieSample').addEventListener('click',async()=>{
+    const ps=(x,y,t,sz=11)=>`BT /F1 ${sz} Tf ${x} ${y} Td (${t}) Tj ET`;
+    const mk=(fname,vendor,invNo,date,due,curr,sub,tax,tot)=>new File([makePdfFromStreams([[
+      ps(50,770,'TAX INVOICE',16),
+      ps(50,740,`From: ${vendor}`),
+      ps(50,715,`Invoice No: ${invNo}`),
+      ps(50,690,`Invoice Date: ${date}   Due Date: ${due}`),
+      ps(50,650,`Subtotal: ${curr} ${sub}`),
+      ps(50,625,`Tax: ${curr} ${tax}`),
+      ps(50,595,`Total Due: ${curr} ${tot}`,13)
+    ].join('\n')])],fname,{type:'application/pdf'});
+    rows=[];
+    await processFiles([
+      mk('inv-harbour-cloud.pdf','Harbour Cloud HK Ltd','INV-2026-101','2026-12-01','2026-12-31','HKD','12,000.00','0.00','12,000.00'),
+      mk('inv-acme-saas.pdf','Acme SaaS Inc','INV-2026-204','2026-12-08','2027-01-07','USD','1,500.00','120.00','1,620.00'),
+      mk('inv-berlin-design.pdf','Berlin Design GmbH','INV-2026-309','2026-12-15','2027-01-14','EUR','2,000.00','380.00','2,380.00')
+    ]);
+  });
+  $('#ieDlCsv').addEventListener('click',()=>download('invoices-extracted.csv',window.wand.bank.invoicesToCsv(rows,{bom:true}),'text/csv;charset=utf-8'));
+  $('#ieDlJson').addEventListener('click',()=>download('invoices-extracted.json',JSON.stringify(rows.map(({raw,...r})=>r),null,2),'application/json'));
+  $('#ieCopyTsv').addEventListener('click',()=>{
+    const ls=['File\tVendor\tInvoice#\tDate\tCurrency\tSubtotal\tTax\tTotal',...rows.map(r=>`${r.file}\t${r.vendor}\t${r.invoiceNumber}\t${r.invoiceDate}\t${r.currency}\t${r.subtotal??''}\t${r.tax??''}\t${r.total??''}`)];
+    copyText(ls.join('\n'));
+  });
 };
 
 /* ---------- pipeline builder ---------- */
